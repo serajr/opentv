@@ -1,0 +1,111 @@
+
+name: Google Drive Sync - Debug
+
+on:
+  push:
+    branches: [feat/google-drive-sync]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Assemble experimental signed APK
+    if: github.repository == 'serajr/opentv'
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore persistent debug keystore
+        shell: bash
+        env:
+          OTV_GSE_DEBUG_KEYSTORE_B64: ${{ secrets.OTV_GSE_DEBUG_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$OTV_GSE_DEBUG_KEYSTORE_B64" ]]; then
+            echo "::error::Experimental debug keystore secret is missing."
+            exit 1
+          fi
+
+          umask 077
+          mkdir -p "$HOME/.android"
+
+          printf '%s' "$OTV_GSE_DEBUG_KEYSTORE_B64" |
+            base64 --decode > "$HOME/.android/debug.keystore"
+
+          keytool -list \
+            -keystore "$HOME/.android/debug.keystore" \
+            -storepass android \
+            -alias androiddebugkey > /dev/null
+
+      - name: Assemble debug APK
+        run: ./gradlew assembleGithubDebug --stacktrace
+
+      - name: Verify APK signing certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" \
+            -type f -name apksigner | sort -V | tail -n 1)"
+
+          EXPECTED_SHA1="$(keytool -exportcert \
+            -keystore "$HOME/.android/debug.keystore" \
+            -storepass android \
+            -alias androiddebugkey | sha1sum | cut -d ' ' -f 1)"
+
+          shopt -s nullglob
+          APKS=(app/build/outputs/apk/github/debug/*.apk)
+
+          if [[ ${#APKS[@]} -eq 0 ]]; then
+            echo "::error::No debug APK found."
+            exit 1
+          fi
+
+          for APK in "${APKS[@]}"; do
+            REPORT="$("$APKSIGNER" verify --print-certs "$APK")"
+            printf '%s\n' "$REPORT"
+
+            ACTUAL_SHA1="$(printf '%s\n' "$REPORT" |
+              sed -n 's/^Signer #1 certificate SHA-1 digest: //p' |
+              tr -d '\r:' |
+              tr '[:upper:]' '[:lower:]')"
+
+            if [[ "$ACTUAL_SHA1" != "$EXPECTED_SHA1" ]]; then
+              echo "::error::APK signing certificate mismatch."
+              exit 1
+            fi
+
+            echo "Persistent SHA-1 verified: $ACTUAL_SHA1"
+          done
+
+      - name: Remove temporary signing file
+        if: always()
+        run: rm -f "$HOME/.android/debug.keystore"
+
+      - name: Upload experimental debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: opentv-gse-debug-apk
+          path: app/build/outputs/apk/github/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14

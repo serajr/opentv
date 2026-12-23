@@ -49,7 +49,18 @@ android {
     }
 
     signingConfigs {
-        create("upload") {
+    providers.environmentVariable("OTV_GSE_DEBUG_KEYSTORE_PATH")
+        .orNull?.let { storePath ->
+            create("gseDebug") {
+                storeFile = file(storePath)
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+                storeType = "JKS"
+            }
+        }
+
+    create("upload") {
             // Populated from environment variables in CI. Absent locally, which is why the
             // release build type falls back to the debug key below.
             val storePath = providers.environmentVariable("KEYSTORE_PATH").orNull
@@ -93,6 +104,10 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             isMinifyEnabled = false
+        
+            if (providers.environmentVariable("OTV_GSE_DEBUG_KEYSTORE_PATH").orNull != null) {
+                signingConfig = signingConfigs.getByName("gseDebug")
+            }
         }
     }
 

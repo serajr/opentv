@@ -45,15 +45,17 @@ jobs:
           fi
 
           umask 077
-          mkdir -p "$HOME/.android"
+          SIGNING_FILE="$RUNNER_TEMP/otv-gse-debug.keystore"
 
           printf '%s' "$OTV_GSE_DEBUG_KEYSTORE_B64" |
-            base64 --decode > "$HOME/.android/debug.keystore"
+            base64 --decode > "$SIGNING_FILE"
 
           keytool -list \
-            -keystore "$HOME/.android/debug.keystore" \
+            -keystore "$SIGNING_FILE" \
             -storepass android \
-            -alias androiddebugkey > /dev/null
+            -alias androiddebugkey
+
+          echo "OTV_GSE_DEBUG_KEYSTORE_PATH=$SIGNING_FILE" >> "$GITHUB_ENV"
 
       - name: Assemble debug APK
         run: ./gradlew assembleGithubDebug --stacktrace
@@ -69,9 +71,11 @@ jobs:
             -type f -name apksigner | sort -V | tail -n 1)"
 
           EXPECTED_SHA1="$(keytool -exportcert \
-            -keystore "$HOME/.android/debug.keystore" \
+            -keystore "$OTV_GSE_DEBUG_KEYSTORE_PATH" \
             -storepass android \
             -alias androiddebugkey | sha1sum | cut -d ' ' -f 1)"
+
+          echo "Expected certificate SHA-1: $EXPECTED_SHA1"
 
           shopt -s nullglob
           APKS=(app/build/outputs/apk/github/debug/*.apk)
@@ -86,9 +90,12 @@ jobs:
             printf '%s\n' "$REPORT"
 
             ACTUAL_SHA1="$(printf '%s\n' "$REPORT" |
-              sed -n 's/^Signer #1 certificate SHA-1 digest: //p' |
+              sed -n 's/^.*certificate SHA-1 digest: //p' |
               tr -d '\r:' |
-              tr '[:upper:]' '[:lower:]')"
+              tr '[:upper:]' '[:lower:]' |
+              sort -u)"
+
+            echo "Actual certificate SHA-1: $ACTUAL_SHA1"
 
             if [[ "$ACTUAL_SHA1" != "$EXPECTED_SHA1" ]]; then
               echo "::error::APK signing certificate mismatch."
@@ -100,7 +107,7 @@ jobs:
 
       - name: Remove temporary signing file
         if: always()
-        run: rm -f "$HOME/.android/debug.keystore"
+        run: rm -f "$RUNNER_TEMP/otv-gse-debug.keystore"
 
       - name: Upload experimental debug APK
         uses: actions/upload-artifact@v4

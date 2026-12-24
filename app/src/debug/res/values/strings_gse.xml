@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gse_mode">Google Drive</string>
+    <string name="gse_intro">Optional synchronization through your own Google Drive. This test only checks authorization.</string>
+    <string name="gse_title">Google Drive — authorization test</string>
+    <string name="gse_description">Verify access to the private app data folder in your Google Drive. This experimental build does not synchronize your watch history or save the authorization.</string>
+    <string name="gse_default_profile">Default profile</string>
+    <string name="gse_profile">Local profile: %1$s</string>
+    <string name="gse_connect">Connect to Google Drive</string>
+    <string name="gse_authorizing">Checking authorization…</string>
+    <string name="gse_consent">Complete authorization in the Google dialog.</string>
+    <string name="gse_tv_instructions">On your phone or computer, open the address below and enter the displayed code. Choose the Google account for this profile.</string>
+    <string name="gse_tv_waiting">Waiting for authorization…</string>
+    <string name="gse_verified">Google Drive authorization verified</string>
+    <string name="gse_account">Google account: %1$s</string>
+    <string name="gse_no_history">Account identity verified. No watch history was read or uploaded and no tokens were stored by OpenTV.</string>
+    <string name="gse_clear">Clear test result</string>
+    <string name="gse_client_missing">The local TV test configuration is missing. Provision otv-gse-tv-client.json using ADB, then retry.</string>
+    <string name="gse_client_invalid">The local TV client configuration is invalid.</string>
+    <string name="gse_device_request_failed">Google rejected the device-code request.</string>
+    <string name="gse_token_failed">Google could not complete device authorization.</string>
+    <string name="gse_response_invalid">Google returned an unexpected authorization response.</string>
+    <string name="gse_code_expired">The authorization code has expired. Try again.</string>
+    <string name="gse_access_denied">Authorization was cancelled or denied.</string>
+    <string name="gse_scope_missing">Access to the private app data folder was not granted.</string>
+    <string name="gse_drive_failed">The Google Drive account check failed.</string>
+    <string name="gse_identity_missing">Google Drive did not return a verifiable account identity.</string>
+    <string name="gse_gms_unavailable">Google Play Services is unavailable on this device.</string>
+    <string name="gse_gms_failed">Android Google authorization failed.</string>
+    <string name="gse_network_failed">Could not reach Google. Check your connection and try again.</string>
+    <string name="gse_unexpected_failed">The experimental authorization check could not be completed.</string>
+    <string name="gse_error_code">Diagnostic code: %1$d</string>
+</resources>

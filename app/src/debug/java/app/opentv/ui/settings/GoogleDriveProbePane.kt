@@ -91,7 +91,11 @@ private sealed interface ProbeState {
     data object Consent : ProbeState
     class TvCode(val prompt: GoogleDriveAuthorizationProbe.DevicePrompt) : ProbeState
     class Verified(val account: GoogleDriveAuthorizationProbe.Account) : ProbeState
-    class Failed(@StringRes val reason: Int, val code: Int? = null) : ProbeState
+    class Failed(
+        @StringRes val reason: Int,
+        val code: Int? = null,
+        val oauthError: String? = null,
+    ) : ProbeState
 }
 
 private suspend fun requestPhoneAuthorization(context: Context): AuthorizationResult =
@@ -142,7 +146,7 @@ private fun ProfileAuthorizationProbe(profileName: String, isCurrentProfile: () 
                 throw cancelled
             } catch (failure: GoogleDriveAuthorizationProbe.Failure) {
                 awaitingConsent = false
-                update(ProbeState.Failed(failure.reason, failure.code))
+                update(ProbeState.Failed(failure.reason, failure.code, failure.oauthError))
             } catch (failure: ApiException) {
                 awaitingConsent = false
                 update(ProbeState.Failed(R.string.gse_gms_failed, failure.statusCode))
@@ -223,6 +227,12 @@ private fun ProfileAuthorizationProbe(profileName: String, isCurrentProfile: () 
                     current.code?.let {
                         Text(
                             stringResource(R.string.gse_error_code, it),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    current.oauthError?.let {
+                        Text(
+                            stringResource(R.string.gse_oauth_error, it),
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }

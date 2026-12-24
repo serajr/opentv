@@ -188,6 +188,8 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    // GSE proof of authorization: never packaged in a release build.
+    debugImplementation(libs.google.play.services.auth)
 
     implementation(libs.androidx.navigation.compose)
 

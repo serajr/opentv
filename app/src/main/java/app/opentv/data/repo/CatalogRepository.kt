@@ -275,8 +275,10 @@ class CatalogRepository(
     // Searches ignore case and accents (see SearchFold): the database over-matches, and the rows
     // are checked properly here before the usual cap is applied. A section switched off in
     // Settings → Content finds nothing: its tab is hidden, so Search must not lead back into it.
-    fun searchChannels(query: String): Flow<List<Channel>> =
-        whenSectionOn(settings.liveEnabled) { searchChannels(query, includeHidden = false, observeVisible()) }
+    // [includeHidden] brings back channels hidden one by one; switched-off and PIN-locked categories
+    // stay out regardless, as their channels may not even be stored.
+    fun searchChannels(query: String, includeHidden: Boolean = false): Flow<List<Channel>> =
+        whenSectionOn(settings.liveEnabled) { searchChannels(query, includeHidden, observeVisible()) }
 
     /** The channel manager's search (Settings): a tool for tidying channels, so not gated. */
     fun searchChannelsIncludingHidden(query: String): Flow<List<Channel>> =
@@ -291,15 +293,23 @@ class CatalogRepository(
                     .take(SEARCH_LIMIT).toList()
             }
 
-    fun searchMovies(query: String): Flow<List<Movie>> = whenSectionOn(settings.moviesEnabled) {
-        movieDao.searchLoose(SearchFold.likePattern(query), query.trim(), SEARCH_LOOSE_LIMIT)
-            .map { rows -> rows.asSequence().filter { SearchFold.matches(it.name, query) }.take(SEARCH_LIMIT).toList() }
-    }
+    // A category of films or shows that the viewer has hidden is left out (#145), unless the caller asks
+    // for it: Search has a box for that.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun searchMovies(query: String, includeHiddenCategories: Boolean = false): Flow<List<Movie>> =
+        whenSectionOn(settings.moviesEnabled) {
+            (if (includeHiddenCategories) flowOf("") else observeClosedTitles(StreamKind.MOVIE))
+                .flatMapLatest { closed -> movieDao.searchLoose(SearchFold.likePattern(query), query.trim(), closed, SEARCH_LOOSE_LIMIT) }
+                .map { rows -> rows.asSequence().filter { SearchFold.matches(it.name, query) }.take(SEARCH_LIMIT).toList() }
+        }
 
-    fun searchSeries(query: String): Flow<List<Series>> = whenSectionOn(settings.seriesEnabled) {
-        seriesDao.searchLoose(SearchFold.likePattern(query), query.trim(), SEARCH_LOOSE_LIMIT)
-            .map { rows -> rows.asSequence().filter { SearchFold.matches(it.name, query) }.take(SEARCH_LIMIT).toList() }
-    }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun searchSeries(query: String, includeHiddenCategories: Boolean = false): Flow<List<Series>> =
+        whenSectionOn(settings.seriesEnabled) {
+            (if (includeHiddenCategories) flowOf("") else observeClosedTitles(StreamKind.SERIES))
+                .flatMapLatest { closed -> seriesDao.searchLoose(SearchFold.likePattern(query), query.trim(), closed, SEARCH_LOOSE_LIMIT) }
+                .map { rows -> rows.asSequence().filter { SearchFold.matches(it.name, query) }.take(SEARCH_LIMIT).toList() }
+        }
 
     /** [results] while the section is on, nothing while it is off; follows the switch live. */
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -423,25 +433,42 @@ class CatalogRepository(
     // per-genre LIKE query would multiply round-trips and match substrings). A later UI agent wraps
     // these into home rows and detail screens.
 
+    /**
+     * The categories of films or of shows that the viewer has hidden, as the queries take them, and again
+     * whenever that changes. What is in them is out of every list and of Search, but for favourites and
+     * what the viewer has begun to watch.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeClosedTitles(kind: StreamKind): Flow<String> =
+        (if (kind == StreamKind.MOVIE) settings.userHiddenMovieCategories else settings.userHiddenSeriesCategories)
+            .flatMapLatest { hidden -> if (hidden.isEmpty()) flowOf("") else observeCategories(kind).map { closedTitles(it, hidden) } }
+            .distinctUntilChanged()
+
+    private suspend fun closedFilms() = observeClosedTitles(StreamKind.MOVIE).first()
+
+    private suspend fun closedShows() = observeClosedTitles(StreamKind.SERIES).first()
+
     /** "Recently Added" movies, newest first, of one provider or (null) of all of them. Reactive. */
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun recentlyAddedMovies(sourceId: Long? = null, limit: Int = 30): Flow<List<Movie>> =
-        movieDao.observeRecentlyAdded(limit, sourceId)
+        observeClosedTitles(StreamKind.MOVIE).flatMapLatest { movieDao.observeRecentlyAdded(limit, sourceId, it) }
 
     /** "Recently Added" series, newest first. Reactive. See [recentlyAddedMovies]. */
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun recentlyAddedSeries(sourceId: Long? = null, limit: Int = 30): Flow<List<Series>> =
-        seriesDao.observeRecentlyAdded(limit, sourceId)
+        observeClosedTitles(StreamKind.SERIES).flatMapLatest { seriesDao.observeRecentlyAdded(limit, sourceId, it) }
 
     /** Every movie, newest first, of one provider or (null) of all that are switched on — for a
      *  caller that wants to build its own groupings. */
-    suspend fun allMovies(sourceId: Long? = null): List<Movie> = withContext(Dispatchers.IO) { movieDao.shown(sourceId) }
+    suspend fun allMovies(sourceId: Long? = null): List<Movie> = withContext(Dispatchers.IO) { movieDao.shown(sourceId, closedFilms()) }
 
     /** Every series, newest first. See [allMovies]. */
-    suspend fun allSeries(sourceId: Long? = null): List<Series> = withContext(Dispatchers.IO) { seriesDao.shown(sourceId) }
+    suspend fun allSeries(sourceId: Long? = null): List<Series> = withContext(Dispatchers.IO) { seriesDao.shown(sourceId, closedShows()) }
 
     /** How many movies / series those are — a cheap COUNT the home screen uses to tell "the
      *  library grew" from "unchanged since last open" without loading every row. */
-    suspend fun movieCount(sourceId: Long? = null): Int = withContext(Dispatchers.IO) { movieDao.shownCount(sourceId) }
-    suspend fun seriesCount(sourceId: Long? = null): Int = withContext(Dispatchers.IO) { seriesDao.shownCount(sourceId) }
+    suspend fun movieCount(sourceId: Long? = null): Int = withContext(Dispatchers.IO) { movieDao.shownCount(sourceId, closedFilms()) }
+    suspend fun seriesCount(sourceId: Long? = null): Int = withContext(Dispatchers.IO) { seriesDao.shownCount(sourceId, closedShows()) }
 
     /**
      * Movies grouped by genre for the by-genre home rows: the [maxGenres] biggest genres, each with
@@ -450,11 +477,11 @@ class CatalogRepository(
      * are split on comma and pipe (see [splitGenres]).
      */
     suspend fun moviesByGenre(maxGenres: Int = 12, perGenre: Int = 30): List<GenreGroup<Movie>> =
-        withContext(Dispatchers.IO) { groupByGenre(movieDao.shown(), Movie::genre, maxGenres, perGenre) }
+        withContext(Dispatchers.IO) { groupByGenre(allMovies(), Movie::genre, maxGenres, perGenre) }
 
     /** Series grouped by genre for the by-genre home rows. See [moviesByGenre]. */
     suspend fun seriesByGenre(maxGenres: Int = 12, perGenre: Int = 30): List<GenreGroup<Series>> =
-        withContext(Dispatchers.IO) { groupByGenre(seriesDao.shown(), Series::genre, maxGenres, perGenre) }
+        withContext(Dispatchers.IO) { groupByGenre(allSeries(), Series::genre, maxGenres, perGenre) }
 
     /**
      * Movies grouped by genre from an ALREADY-LOADED list — the single-scan path the home screen
@@ -478,7 +505,7 @@ class CatalogRepository(
      * only watched movies that carry no genre — it falls back to top-rated, then recently-added.
      */
     suspend fun recommendedMovies(profileId: Long, limit: Int = 30): List<Movie> =
-        withContext(Dispatchers.IO) { recommendFrom(movieDao.shown(), watchedMovieIds(profileId), limit) }
+        withContext(Dispatchers.IO) { recommendFrom(allMovies(), watchedMovieIds(profileId), limit) }
 
     /**
      * "Recommended for you" from an ALREADY-LOADED movie list — the single-scan path (see
@@ -533,9 +560,9 @@ class CatalogRepository(
     suspend fun moreLikeThis(movie: Movie, limit: Int = 20): List<Movie> = withContext(Dispatchers.IO) {
         val genres = splitGenres(movie.genre).toSet()
         if (genres.isEmpty()) {
-            return@withContext movieDao.similarByCategory(movie.sourceId, movie.categoryId, movie.id, limit)
+            return@withContext movieDao.similarByCategory(movie.sourceId, movie.categoryId, movie.id, closedFilms(), limit)
         }
-        movieDao.shown().asSequence()
+        allMovies().asSequence()
             .filter { it.id != movie.id }
             .map { it to sharedGenreCount(it.genre, genres) }
             .filter { it.second > 0 }
@@ -553,17 +580,17 @@ class CatalogRepository(
 
     /** Movies a person is billed in, best-rated first. Blank query yields nothing. */
     suspend fun moviesWithActor(name: String, limit: Int = 40): List<Movie> = withContext(Dispatchers.IO) {
-        name.trim().takeIf { it.isNotEmpty() }?.let { movieDao.moviesWithActor(it, limit) }.orEmpty()
+        name.trim().takeIf { it.isNotEmpty() }?.let { movieDao.moviesWithActor(it, closedFilms(), limit) }.orEmpty()
     }
 
     /** Movies a person directed, best-rated first. */
     suspend fun moviesByDirector(name: String, limit: Int = 40): List<Movie> = withContext(Dispatchers.IO) {
-        name.trim().takeIf { it.isNotEmpty() }?.let { movieDao.moviesByDirector(it, limit) }.orEmpty()
+        name.trim().takeIf { it.isNotEmpty() }?.let { movieDao.moviesByDirector(it, closedFilms(), limit) }.orEmpty()
     }
 
     /** Series a person is billed in, best-rated first. */
     suspend fun seriesWithActor(name: String, limit: Int = 40): List<Series> = withContext(Dispatchers.IO) {
-        name.trim().takeIf { it.isNotEmpty() }?.let { seriesDao.seriesWithActor(it, limit) }.orEmpty()
+        name.trim().takeIf { it.isNotEmpty() }?.let { seriesDao.seriesWithActor(it, closedShows(), limit) }.orEmpty()
     }
 
     /**
@@ -576,14 +603,15 @@ class CatalogRepository(
             val query = name.trim()
             if (query.isEmpty()) return@withContext emptyList()
 
+            val closed = closedFilms()
             val movies = LinkedHashMap<Long, Movie>()
-            for (m in movieDao.moviesWithActor(query, perKind)) movies[m.id] = m
-            for (m in movieDao.moviesByDirector(query, perKind)) movies.putIfAbsent(m.id, m)
+            for (m in movieDao.moviesWithActor(query, closed, perKind)) movies[m.id] = m
+            for (m in movieDao.moviesByDirector(query, closed, perKind)) movies.putIfAbsent(m.id, m)
 
             val orderedMovies = movies.values.sortedWith(
                 compareByDescending<Movie> { it.rating ?: -1.0 }.thenByDescending { it.addedMillis },
             )
-            val series = seriesDao.seriesWithActor(query, perKind)
+            val series = seriesDao.seriesWithActor(query, closedShows(), perKind)
 
             buildList(orderedMovies.size + series.size) {
                 orderedMovies.forEach { add(PersonTitle.MovieItem(it)) }
@@ -595,9 +623,9 @@ class CatalogRepository(
     suspend fun moreLikeThisSeries(series: Series, limit: Int = 20): List<Series> = withContext(Dispatchers.IO) {
         val genres = splitGenres(series.genre).toSet()
         if (genres.isEmpty()) {
-            return@withContext seriesDao.similarByCategory(series.sourceId, series.categoryId, series.id, limit)
+            return@withContext seriesDao.similarByCategory(series.sourceId, series.categoryId, series.id, closedShows(), limit)
         }
-        seriesDao.shown().asSequence()
+        allSeries().asSequence()
             .filter { it.id != series.id }
             .map { it to sharedGenreCount(it.genre, genres) }
             .filter { it.second > 0 }

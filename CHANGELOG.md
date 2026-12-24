@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.16.2
+
+For Google Play. In use, nothing is different from 0.16.1.
+
+### Fixed
+
+- **New phones with large memory pages.** Some new Android phones have memory pages of 16 KB instead of 4.
+  The decoder for Dolby and DTS sound wasn't laid out for them. Android can then warn about the app when it
+  is opened, and such sound may stay silent.
+- **Boxes that only have a network cable.** Google Play would have kept the app from them, because casting
+  asks about Wi-Fi.
+- The app is 1.2 MB smaller. It carried tables of a library that it never used.
+
+## 0.16.1
+
+### New
+
+- **"Include hidden" in Search.** Off by default. With it on, Search also finds channels that you have
+  hidden one by one, and films and shows in hidden categories. What is behind the parental PIN stays
+  out, and so do Live TV categories that are switched off. Thanks to @elsimer-flvs. (#145, #147)
+
+### Fixed
+
+- **A hidden category of Movies or Shows is hidden everywhere.** What is in it no longer turns up in
+  Search, in the rows at the top of Movies and Shows, under "More like this" or on an actor's page. For
+  the channels of Live TV that is so since 0.16.0. Favourites, and what you have begun to watch, stay in
+  My Views. Thanks to @elsimer-flvs for the part in Search. (#145, #146)
+- **The end of a film you cast isn't missed.** Now and then the phone went on as if the film were still
+  on the TV.
+- **Bahasa Indonesia.** The app stayed in English on a device set to Indonesian, and for anyone who chose
+  it in Settings.
+
 ## 0.16.0
 
 Cast to a TV. Films and shows from Stalker portals and Stremio add-ons. Add your own Plex, Jellyfin or

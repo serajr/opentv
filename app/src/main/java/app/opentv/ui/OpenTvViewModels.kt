@@ -43,6 +43,7 @@ import app.opentv.data.repo.GenreGroup
 import app.opentv.data.repo.MovieVariantGroup
 import app.opentv.data.repo.PersonTitle
 import app.opentv.data.repo.distinctByQuality
+import app.opentv.data.repo.isVodCategoryHidden
 import app.opentv.R
 import app.opentv.ui.channels.GuideLoadWindow
 import app.opentv.ui.vod.VodChoices
@@ -82,6 +83,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -935,10 +937,11 @@ class ChannelsViewModel(app: Application) : AndroidViewModel(app) {
         combine(
             searchInput.map { it.trim() }.debounce(200).distinctUntilChanged(),
             settings.playlistMode,
-        ) { q, mode -> q to mode }
-            .flatMapLatest { (q, mode) ->
+            settings.searchIncludeHidden,
+        ) { q, mode, includeHidden -> Triple(q, mode, includeHidden) }
+            .flatMapLatest { (q, mode, includeHidden) ->
                 if (q.length < 2) flowOf(emptyList())
-                else graph.catalogRepository.searchChannels(q)
+                else graph.catalogRepository.searchChannels(q, includeHidden)
                     // No EPG here — group channels into rows with no now/next. Finding and
                     // playing the channel is the job; guide detail would cost the slow query.
                     .map { channels ->
@@ -1547,7 +1550,17 @@ class VodViewModel(app: Application) : AndroidViewModel(app) {
     val seriesGenreRows: StateFlow<List<GenreGroup<Series>>> = _seriesGenreRows.asStateFlow()
 
     /** What the computed rows were last built for — the redundant-reload guard. */
-    private data class HomeFeedsKey(val profileId: Long, val sourceId: Long?, val movieCount: Int, val seriesCount: Int)
+    private data class HomeFeedsKey(
+        val profileId: Long,
+        val sourceId: Long?,
+        val movieCount: Int,
+        val seriesCount: Int,
+        val closed: List<String>,
+    )
+
+    /** The categories of films and those of shows that are hidden. */
+    private val closedTitles: Flow<List<String>> =
+        combine(listOf(StreamKind.MOVIE, StreamKind.SERIES).map(graph.catalogRepository::observeClosedTitles)) { it.toList() }
 
     @Volatile private var loadedHomeFeeds: HomeFeedsKey? = null
 
@@ -1574,6 +1587,10 @@ class VodViewModel(app: Application) : AndroidViewModel(app) {
         // until a VOD sync has populated the catalogue; [ensureVodLoaded] re-runs it once one has.
         viewModelScope.launch {
             settings.activeProfileId.collect { loadHomeFeeds() }
+        }
+        // And when a category is hidden, or shown again, while the pages are there.
+        viewModelScope.launch {
+            closedTitles.distinctUntilChanged().drop(1).collect { loadHomeFeeds() }
         }
         // A filter on a provider that has been removed since would leave both pages empty.
         viewModelScope.launch {
@@ -1606,8 +1623,8 @@ class VodViewModel(app: Application) : AndroidViewModel(app) {
 
                 // Already built for this profile and this exact catalogue? Then a tab re-open or a
                 // recomposition must not trigger another full-library scan. Only a change of profile
-                // or provider, or a catalogue whose size moved gets past here.
-                val wanted = HomeFeedsKey(profileId, sourceId, movieCount, seriesCount)
+                // or provider, other hidden categories, or a catalogue whose size moved gets past here.
+                val wanted = HomeFeedsKey(profileId, sourceId, movieCount, seriesCount, closedTitles.first())
                 if (loadedHomeFeeds != wanted) {
                     // Keep the full catalogue scans sequential: a large Movies list should be eligible
                     // for collection before the full Shows list is loaded.
@@ -1757,16 +1774,18 @@ class VodViewModel(app: Application) : AndroidViewModel(app) {
     @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
     val movieResults: StateFlow<List<Movie>> =
         vodSearchInput.map { it.trim() }.debounce(200).distinctUntilChanged()
-            .flatMapLatest { q ->
-                if (q.length < 2) flowOf(emptyList()) else graph.catalogRepository.searchMovies(q)
+            .combine(settings.searchIncludeHidden, ::Pair)
+            .flatMapLatest { (q, includeHidden) ->
+                if (q.length < 2) flowOf(emptyList()) else graph.catalogRepository.searchMovies(q, includeHidden)
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
     val seriesResults: StateFlow<List<Series>> =
         vodSearchInput.map { it.trim() }.debounce(200).distinctUntilChanged()
-            .flatMapLatest { q ->
-                if (q.length < 2) flowOf(emptyList()) else graph.catalogRepository.searchSeries(q)
+            .combine(settings.searchIncludeHidden, ::Pair)
+            .flatMapLatest { (q, includeHidden) ->
+                if (q.length < 2) flowOf(emptyList()) else graph.catalogRepository.searchSeries(q, includeHidden)
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 

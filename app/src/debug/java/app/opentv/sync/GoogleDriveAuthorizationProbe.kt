@@ -21,13 +21,13 @@ import okhttp3.Request
 import org.json.JSONObject
 
 /**
- * Debug-only authorization proof. Requests only drive.appdata, and validates the grant by
+ * Debug-only authorization proof. Requests only drive.file, and validates the grant by
  * reading the Drive account identity. It never exports history, creates files, or saves tokens.
  * The limited-input client configuration is provided via ADB into app-private no-backup storage.
  */
 internal object GoogleDriveAuthorizationProbe {
 
-    const val SCOPE = "https://www.googleapis.com/auth/drive.appdata"
+    const val SCOPE = "https://www.googleapis.com/auth/drive.file"
     const val TV_CLIENT_FILE = "otv-gse-tv-client.json"
 
     private const val DEVICE_ENDPOINT = "https://oauth2.googleapis.com/device/code"
@@ -49,11 +49,28 @@ internal object GoogleDriveAuthorizationProbe {
     // Not data classes: do not accidentally stringify account identifiers, secrets or responses.
     class Account(val label: String, val permissionId: String)
     class DevicePrompt(val verificationUrl: String, val userCode: String)
-    class Failure(@StringRes val reason: Int, val code: Int? = null) : Exception()
+    class Failure(
+        @StringRes val reason: Int,
+        val code: Int? = null,
+        val oauthError: String? = null,
+    ) : Exception()
 
     private class TvClient(val id: String, val secret: String)
     private class Reply(val status: Int, val json: JSONObject) {
         val successful: Boolean get() = status in 200..299
+    }
+
+    // Only known OAuth identifiers may reach the UI; never display error_description,
+    // arbitrary server strings, request parameters, device codes, or tokens as diagnostics.
+    private fun oauthFailure(@StringRes reason: Int, reply: Reply): Failure {
+        val error = when (val code = reply.json.optString("error")) {
+            "invalid_scope", "invalid_client", "unauthorized_client", "invalid_request",
+            "invalid_grant", "unsupported_grant_type", "access_denied", "expired_token",
+            "authorization_pending", "slow_down", "server_error", "temporarily_unavailable",
+            "org_internal", "admin_policy_enforced", "rate_limit_exceeded", "invalid_token" -> code
+            else -> if (code.isBlank()) null else "unknown_oauth_error"
+        }
+        return Failure(reason, reply.status, error)
     }
 
     private suspend fun readTvClient(context: Context): TvClient = withContext(Dispatchers.IO) {
@@ -117,7 +134,7 @@ internal object GoogleDriveAuthorizationProbe {
     ): Account {
         val client = readTvClient(context)
         val start = post(DEVICE_ENDPOINT, "client_id" to client.id, "scope" to SCOPE)
-        if (!start.successful) throw Failure(R.string.gse_device_request_failed, start.status)
+        if (!start.successful) throw oauthFailure(R.string.gse_device_request_failed, start)
 
         val deviceCode = start.json.optString("device_code")
         val userCode = start.json.optString("user_code")
@@ -163,9 +180,9 @@ internal object GoogleDriveAuthorizationProbe {
             when (token.json.optString("error")) {
                 "authorization_pending" -> Unit
                 "slow_down" -> interval += 5L
-                "access_denied" -> throw Failure(R.string.gse_access_denied)
-                "expired_token" -> throw Failure(R.string.gse_code_expired)
-                else -> throw Failure(R.string.gse_token_failed, token.status)
+                "access_denied" -> throw oauthFailure(R.string.gse_access_denied, token)
+                "expired_token" -> throw oauthFailure(R.string.gse_code_expired, token)
+                else -> throw oauthFailure(R.string.gse_token_failed, token)
             }
         }
     }

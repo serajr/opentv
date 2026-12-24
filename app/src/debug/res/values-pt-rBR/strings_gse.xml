@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gse_mode">Google Drive</string>
+    <string name="gse_intro">Sincronização opcional pelo seu próprio Google Drive. Este teste verifica somente a autorização.</string>
+    <string name="gse_title">Google Drive — teste de autorização</string>
+    <string name="gse_description">Verifique o acesso à pasta privada de dados do aplicativo no seu Google Drive. Esta versão experimental não sincroniza seu histórico nem salva a autorização.</string>
+    <string name="gse_default_profile">Perfil padrão</string>
+    <string name="gse_profile">Perfil local: %1$s</string>
+    <string name="gse_connect">Conectar ao Google Drive</string>
+    <string name="gse_authorizing">Verificando autorização…</string>
+    <string name="gse_consent">Conclua a autorização na tela do Google.</string>
+    <string name="gse_tv_instructions">No celular ou computador, abra o endereço abaixo e digite o código exibido. Escolha a conta Google para este perfil.</string>
+    <string name="gse_tv_waiting">Aguardando autorização…</string>
+    <string name="gse_verified">Autorização do Google Drive verificada</string>
+    <string name="gse_account">Conta Google: %1$s</string>
+    <string name="gse_no_history">Identidade da conta verificada. Nenhum histórico foi lido ou enviado e nenhum token foi armazenado pelo OpenTV.</string>
+    <string name="gse_clear">Limpar resultado do teste</string>
+    <string name="gse_client_missing">A configuração local de teste para TV não foi encontrada. Forneça o arquivo otv-gse-tv-client.json via ADB e tente novamente.</string>
+    <string name="gse_client_invalid">A configuração local do cliente de TV é inválida.</string>
+    <string name="gse_device_request_failed">O Google recusou a solicitação de código do dispositivo.</string>
+    <string name="gse_token_failed">O Google não conseguiu concluir a autorização do dispositivo.</string>
+    <string name="gse_response_invalid">O Google retornou uma resposta de autorização inesperada.</string>
+    <string name="gse_code_expired">O código de autorização expirou. Tente novamente.</string>
+    <string name="gse_access_denied">A autorização foi cancelada ou negada.</string>
+    <string name="gse_scope_missing">O acesso à pasta privada de dados do aplicativo não foi concedido.</string>
+    <string name="gse_drive_failed">A verificação da conta do Google Drive falhou.</string>
+    <string name="gse_identity_missing">O Google Drive não retornou uma identidade de conta verificável.</string>
+    <string name="gse_gms_unavailable">O Google Play Services não está disponível neste dispositivo.</string>
+    <string name="gse_gms_failed">A autorização Google do Android falhou.</string>
+    <string name="gse_network_failed">Não foi possível conectar ao Google. Verifique a conexão e tente novamente.</string>
+    <string name="gse_unexpected_failed">Não foi possível concluir o teste de autorização.</string>
+    <string name="gse_error_code">Código de diagnóstico: %1$d</string>
+</resources>

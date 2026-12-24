@@ -92,7 +92,7 @@ fun SyncScreen(
         Column(Modifier.verticalScroll(rememberScrollState())) {
             if (!setUp) {
                 Text(
-                    stringResource(R.string.sync_desc),
+                    if (mode == Mode.GOOGLE_DRIVE) googleDriveModeDescription() else stringResource(R.string.sync_desc),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.widthIn(max = 720.dp),
@@ -105,6 +105,7 @@ fun SyncScreen(
                     ChoiceChip(mode == Mode.SHARE, { mode = Mode.SHARE }, stringResource(R.string.sync_share_from_here))
                     ChoiceChip(mode == Mode.RECEIVE, { mode = Mode.RECEIVE }, stringResource(R.string.sync_receive))
                     ChoiceChip(mode == Mode.NAS, { mode = Mode.NAS }, stringResource(R.string.sync_nas))
+                    GoogleDriveModeChip(mode == Mode.GOOGLE_DRIVE) { mode = Mode.GOOGLE_DRIVE }
                 }
             }
             Spacer(Modifier.height(20.dp))
@@ -113,12 +114,13 @@ fun SyncScreen(
                 Mode.SHARE -> SharePane(viewModel)
                 Mode.RECEIVE -> ReceivePane(viewModel)
                 Mode.NAS -> NasPane(viewModel)
+                Mode.GOOGLE_DRIVE -> GoogleDriveProbePane()
             }
         }
     }
 }
 
-private enum class Mode { SHARE, RECEIVE, NAS }
+private enum class Mode { SHARE, RECEIVE, NAS, GOOGLE_DRIVE }
 
 @Composable
 private fun SharePane(viewModel: SyncViewModel) {

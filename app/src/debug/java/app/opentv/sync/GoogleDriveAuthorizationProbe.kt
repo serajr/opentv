@@ -21,8 +21,9 @@ import okhttp3.Request
 import org.json.JSONObject
 
 /**
- * Debug-only authorization proof. Requests only drive.file, and validates the grant by
- * reading the Drive account identity. It never exports history, creates files, or saves tokens.
+ * Debug-only authorization proof. Requests only drive.file and validates the grant by
+ * reading the Drive account identity. A pane-scoped session can run explicit synthetic file tests.
+ * No refresh token or access token is persisted, and no history is exported.
  * The limited-input client configuration is provided via ADB into app-private no-backup storage.
  */
 internal object GoogleDriveAuthorizationProbe {
@@ -48,6 +49,16 @@ internal object GoogleDriveAuthorizationProbe {
 
     // Not data classes: do not accidentally stringify account identifiers, secrets or responses.
     class Account(val label: String, val permissionId: String)
+    class Session internal constructor(val account: Account, private val accessToken: String) {
+        suspend fun test(action: GoogleDriveFileProbe.Action, tv: Boolean): GoogleDriveFileProbe.Result =
+            GoogleDriveFileProbe.run(
+                http, accessToken, action,
+                if (tv) GoogleDriveFileProbe.Writer.TV else GoogleDriveFileProbe.Writer.ANDROID,
+            )
+    }
+
+    suspend fun openSession(accessToken: String): Session = Session(verifyAccount(accessToken), accessToken)
+
     class DevicePrompt(val verificationUrl: String, val userCode: String)
     class Failure(
         @StringRes val reason: Int,
@@ -107,7 +118,7 @@ internal object GoogleDriveAuthorizationProbe {
     }
 
     /** Both Android authorization and the TV device flow have to pass this same read-only check. */
-    suspend fun verifyAccount(accessToken: String): Account {
+    private suspend fun verifyAccount(accessToken: String): Account {
         if (accessToken.isBlank()) throw Failure(R.string.gse_scope_missing)
         val url = ABOUT_ENDPOINT.toHttpUrl().newBuilder()
             .addQueryParameter("fields", "user(displayName,emailAddress,permissionId)")
@@ -131,7 +142,7 @@ internal object GoogleDriveAuthorizationProbe {
     suspend fun authorizeTv(
         context: Context,
         onPrompt: (DevicePrompt) -> Unit,
-    ): Account {
+    ): Session {
         val client = readTvClient(context)
         val start = post(DEVICE_ENDPOINT, "client_id" to client.id, "scope" to SCOPE)
         if (!start.successful) throw oauthFailure(R.string.gse_device_request_failed, start)
@@ -174,7 +185,7 @@ internal object GoogleDriveAuthorizationProbe {
                     throw Failure(R.string.gse_scope_missing)
                 }
                 // Deliberately do not extract or persist the refresh token in this first test.
-                return verifyAccount(access)
+                return openSession(access)
             }
 
             when (token.json.optString("error")) {

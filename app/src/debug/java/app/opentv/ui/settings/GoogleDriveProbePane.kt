@@ -11,13 +11,19 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
@@ -31,15 +37,23 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.opentv.R
 import app.opentv.core.KeepScreenAwake
 import app.opentv.core.ServiceLocator
 import app.opentv.core.isTelevisionDevice
+import app.opentv.pairing.QrCodes
 import app.opentv.sync.GoogleDriveAuthorizationProbe
 import app.opentv.ui.ChoiceChip
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
@@ -184,11 +198,15 @@ private fun ProfileAuthorizationProbe(profileName: String, isCurrentProfile: () 
     Card(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(stringResource(R.string.gse_title), style = MaterialTheme.typography.titleMedium)
-            Text(
-                stringResource(R.string.gse_description),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // The user has already read the probe description before requesting a TV code.
+            // Give the short-lived code and QR more room, particularly on 720p televisions.
+            if (state !is ProbeState.TvCode) {
+                Text(
+                    stringResource(R.string.gse_description),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Text(
                 stringResource(R.string.gse_profile, profileName),
                 style = MaterialTheme.typography.titleSmall,
@@ -198,17 +216,7 @@ private fun ProfileAuthorizationProbe(profileName: String, isCurrentProfile: () 
                 ProbeState.Idle -> Unit
                 ProbeState.Working -> Text(stringResource(R.string.gse_authorizing))
                 ProbeState.Consent -> Text(stringResource(R.string.gse_consent))
-                is ProbeState.TvCode -> {
-                    Text(stringResource(R.string.gse_tv_instructions))
-                    Text(current.prompt.verificationUrl, color = MaterialTheme.colorScheme.primary)
-                    Text(
-                        current.prompt.userCode,
-                        style = MaterialTheme.typography.displaySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Text(stringResource(R.string.gse_tv_waiting))
-                }
+                is ProbeState.TvCode -> TvAuthorizationInstructions(current.prompt)
                 is ProbeState.Verified -> {
                     Text(
                         stringResource(R.string.gse_verified),
@@ -293,4 +301,83 @@ private fun ProfileAuthorizationProbe(profileName: String, isCurrentProfile: () 
             }
         }
     }
+}
+
+/**
+ * A scan opens Google's verification URL only. The user code remains visible separately,
+ * exactly as returned by Google. No OAuth tokens, client credentials or device_code are
+ * included in the QR. The manual flow remains available even if rendering fails.
+ */
+@Composable
+private fun TvAuthorizationInstructions(prompt: GoogleDriveAuthorizationProbe.DevicePrompt) {
+    val qrSize = 208.dp
+    val qrPadding = 12.dp
+    val qrContentPx = with(LocalDensity.current) { (qrSize - qrPadding - qrPadding).roundToPx() }
+    val qr = remember(prompt.verificationUrl, qrContentPx) {
+        QrCodes.render(prompt.verificationUrl, qrContentPx.coerceAtLeast(1))?.asImageBitmap()
+    }
+
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (qr != null && maxWidth >= 500.dp) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    TvAuthorizationText(prompt, hasQr = true)
+                }
+                TvAuthorizationQr(qr, Modifier.size(qrSize), qrPadding)
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                TvAuthorizationText(prompt, hasQr = qr != null)
+                if (qr != null) {
+                    TvAuthorizationQr(
+                        qr,
+                        Modifier.align(Alignment.CenterHorizontally).size(qrSize),
+                        qrPadding,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvAuthorizationText(
+    prompt: GoogleDriveAuthorizationProbe.DevicePrompt,
+    hasQr: Boolean,
+) {
+    Text(stringResource(if (hasQr) R.string.gse_tv_qr_instructions else R.string.gse_tv_instructions))
+    Text(prompt.verificationUrl, color = MaterialTheme.colorScheme.primary)
+    Text(
+        prompt.userCode,
+        style = MaterialTheme.typography.displaySmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
+    )
+    Text(stringResource(R.string.gse_tv_waiting))
+}
+
+@Composable
+private fun TvAuthorizationQr(
+    bitmap: ImageBitmap,
+    modifier: Modifier,
+    padding: Dp,
+) {
+    Image(
+        bitmap = bitmap,
+        contentDescription = stringResource(R.string.gse_tv_qr_description),
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White)
+            .padding(padding),
+    )
 }

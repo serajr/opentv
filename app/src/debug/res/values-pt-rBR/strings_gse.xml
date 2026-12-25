@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">OpenTV (Debug)</string>
+    
     <string name="gse_mode">Google Drive</string>
     <string name="gse_intro">Sincronização opcional pelo seu próprio Google Drive. Este teste verifica somente a autorização.</string>
     <string name="gse_title">Google Drive — teste de autorização</string>

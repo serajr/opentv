@@ -1,11 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">OpenTV (Debug)</string>
-    
     <string name="gse_mode">Google Drive</string>
-    <string name="gse_intro">Sincronização opcional pelo seu próprio Google Drive. Este teste verifica somente a autorização.</string>
-    <string name="gse_title">Google Drive — teste de autorização</string>
-    <string name="gse_description">Verifique a autorização para os arquivos criados ou explicitamente autorizados para o OpenTV no seu Google Drive. Esta versão experimental não acessa arquivos, não sincroniza seu histórico e não armazena tokens.</string>
+    <string name="gse_intro">Sincronização opcional pelo seu próprio Google Drive. Esta versão testa apenas um arquivo fictício.</string>
+    <string name="gse_title">Google Drive — teste de arquivos entre dispositivos</string>
+    <string name="gse_description">Conecte-se para testar um único arquivo JSON fictício no seu Google Drive. Nenhum histórico, provedor ou dado de perfil será enviado. O token de acesso fica somente em memória durante esta sessão.</string>
     <string name="gse_default_profile">Perfil padrão</string>
     <string name="gse_profile">Perfil local: %1$s</string>
     <string name="gse_connect">Conectar ao Google Drive</string>
@@ -15,7 +14,7 @@
     <string name="gse_tv_waiting">Aguardando autorização…</string>
     <string name="gse_verified">Autorização do Google Drive verificada</string>
     <string name="gse_account">Conta Google: %1$s</string>
-    <string name="gse_no_history">Identidade da conta verificada. Nenhum arquivo do Drive ou histórico foi lido ou enviado e nenhum token foi armazenado pelo OpenTV.</string>
+    <string name="gse_no_history">Teste por conta: OpenTV Sync/otv-gse-test.json. Use um dispositivo por vez. Não acessamos o histórico nem salvamos tokens em disco.</string>
     <string name="gse_clear">Limpar resultado do teste</string>
     <string name="gse_client_missing">A configuração local de teste para TV não foi encontrada. Forneça o arquivo otv-gse-tv-client.json via ADB e tente novamente.</string>
     <string name="gse_client_invalid">A configuração local do cliente de TV é inválida.</string>
@@ -29,10 +28,30 @@
     <string name="gse_identity_missing">O Google Drive não retornou uma identidade de conta verificável.</string>
     <string name="gse_gms_unavailable">O Google Play Services não está disponível neste dispositivo.</string>
     <string name="gse_gms_failed">A autorização Google do Android falhou.</string>
-    <string name="gse_network_failed">Não foi possível conectar ao Google. Verifique a conexão e tente novamente.</string>
-    <string name="gse_unexpected_failed">Não foi possível concluir o teste de autorização.</string>
+    <string name="gse_network_failed">Não foi possível conectar ao Google. Verifique a conexão. Se tentou gravar, leia o arquivo antes de tentar novamente.</string>
+    <string name="gse_unexpected_failed">Não foi possível concluir o teste experimental. Leia o arquivo antes de tentar gravar novamente.</string>
     <string name="gse_error_code">Código de diagnóstico: %1$d</string>
     <string name="gse_oauth_error">Erro OAuth: %1$s</string>
     <string name="gse_tv_qr_instructions">Escaneie o QR Code com a câmera do celular ou abra o endereço abaixo. Digite o código exibido e escolha a conta Google para este perfil.</string>
     <string name="gse_tv_qr_description">QR Code com o link para a página de autorização de dispositivos do Google</string>
+    <string name="gse_end_session">Encerrar sessão de teste</string>
+    <string name="gse_file_create_action">Criar arquivo de teste</string>
+    <string name="gse_file_read_action">Ler arquivo de teste</string>
+    <string name="gse_file_update_action">Atualizar arquivo de teste</string>
+    <string name="gse_file_working">Testando o arquivo no Google Drive…</string>
+    <string name="gse_file_created">Arquivo de teste criado e relido com sucesso</string>
+    <string name="gse_file_read">Arquivo de teste lido com sucesso</string>
+    <string name="gse_file_updated">Arquivo de teste atualizado e relido com sucesso</string>
+    <string name="gse_file_revision">Revisão: %1$d • Última gravação: %2$s</string>
+    <string name="gse_file_marker">Marcador de teste: %1$s</string>
+    <string name="gse_writer_phone">Celular Android</string>
+    <string name="gse_writer_tv">TV</string>
+    <string name="gse_folder_missing">Pasta de teste não encontrada ou inacessível. Crie pelo celular primeiro, usando a mesma conta Google.</string>
+    <string name="gse_file_missing">Arquivo de teste não encontrado ou inacessível. Crie pelo celular primeiro, usando a mesma conta Google.</string>
+    <string name="gse_file_exists">O arquivo de teste já existe. Leia o arquivo; a criação nunca o sobrescreve.</string>
+    <string name="gse_file_duplicate">Foram encontrados vários itens de teste marcados. Nenhum arquivo foi sobrescrito. Verifique a pasta de teste manualmente.</string>
+    <string name="gse_file_invalid">O item de teste ou a resposta tem formato inesperado. A operação foi interrompida. Leia o arquivo antes de tentar gravar novamente.</string>
+    <string name="gse_file_search_failed">Não foi possível concluir a busca do item de teste com segurança. Nenhum arquivo foi sobrescrito.</string>
+    <string name="gse_file_verify_failed">O conteúdo retornado difere da gravação de teste. Leia o arquivo antes de tentar novamente.</string>
+    <string name="gse_file_http_failed">O Google Drive recusou a solicitação do arquivo. Se tentou gravar, leia antes de tentar novamente. Reconecte-se caso a autorização tenha expirado.</string>
 </resources>

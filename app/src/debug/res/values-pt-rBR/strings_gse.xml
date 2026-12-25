@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">OpenTV (Debug)</string>
-    
     <string name="gse_mode">Google Drive</string>
     <string name="gse_intro">Sincronização opcional pelo seu próprio Google Drive. Este teste verifica somente a autorização.</string>
     <string name="gse_title">Google Drive — teste de autorização</string>
@@ -33,4 +32,6 @@
     <string name="gse_unexpected_failed">Não foi possível concluir o teste de autorização.</string>
     <string name="gse_error_code">Código de diagnóstico: %1$d</string>
     <string name="gse_oauth_error">Erro OAuth: %1$s</string>
+    <string name="gse_tv_qr_instructions">Escaneie o QR Code com a câmera do celular ou abra o endereço abaixo. Digite o código exibido e escolha a conta Google para este perfil.</string>
+    <string name="gse_tv_qr_description">QR Code com o link para a página de autorização de dispositivos do Google</string>
 </resources>

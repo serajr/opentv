@@ -55,6 +55,7 @@ import app.opentv.core.ServiceLocator
 import app.opentv.core.isTelevisionDevice
 import app.opentv.pairing.QrCodes
 import app.opentv.sync.GoogleDriveAuthorizationProbe
+import app.opentv.sync.GoogleDriveFileProbe
 import app.opentv.ui.ChoiceChip
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
@@ -104,7 +105,9 @@ private sealed interface ProbeState {
     data object Working : ProbeState
     data object Consent : ProbeState
     class TvCode(val prompt: GoogleDriveAuthorizationProbe.DevicePrompt) : ProbeState
-    class Verified(val account: GoogleDriveAuthorizationProbe.Account) : ProbeState
+    data object Verified : ProbeState
+    data object FileWorking : ProbeState
+    class FileResult(val result: GoogleDriveFileProbe.Result) : ProbeState
     class Failed(
         @StringRes val reason: Int,
         val code: Int? = null,
@@ -128,12 +131,12 @@ private suspend fun requestPhoneAuthorization(context: Context): AuthorizationRe
             }
     }
 
-private suspend fun verifyPhoneResult(result: AuthorizationResult): GoogleDriveAuthorizationProbe.Account {
+private suspend fun verifyPhoneResult(result: AuthorizationResult): GoogleDriveAuthorizationProbe.Session {
     val token = result.accessToken
     if (GoogleDriveAuthorizationProbe.SCOPE !in result.grantedScopes || token.isNullOrBlank()) {
         throw GoogleDriveAuthorizationProbe.Failure(R.string.gse_scope_missing)
     }
-    return GoogleDriveAuthorizationProbe.verifyAccount(token)
+    return GoogleDriveAuthorizationProbe.openSession(token)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -145,14 +148,24 @@ private fun ProfileAuthorizationProbe(profileName: String, isCurrentProfile: () 
     var state by remember { mutableStateOf<ProbeState>(ProbeState.Idle) }
     var operation by remember { mutableStateOf<Job?>(null) }
     var awaitingConsent by remember { mutableStateOf(false) }
+    // A short-lived access token is held only by this pane's session; no rememberSaveable,
+    // disk persistence, refresh token, or use by background jobs.
+    var session by remember { mutableStateOf<GoogleDriveAuthorizationProbe.Session?>(null) }
 
     fun update(next: ProbeState) {
         if (isCurrentProfile()) state = next
     }
 
-    fun launchProbe(block: suspend () -> Unit) {
+    fun acceptSession(grant: GoogleDriveAuthorizationProbe.Session) {
+        if (isCurrentProfile()) {
+            session = grant
+            update(ProbeState.Verified)
+        }
+    }
+
+    fun launchProbe(fileOperation: Boolean = false, block: suspend () -> Unit) {
         operation?.cancel()
-        update(ProbeState.Working)
+        update(if (fileOperation) ProbeState.FileWorking else ProbeState.Working)
         operation = scope.launch {
             try {
                 if (isCurrentProfile()) block()
@@ -160,6 +173,7 @@ private fun ProfileAuthorizationProbe(profileName: String, isCurrentProfile: () 
                 throw cancelled
             } catch (failure: GoogleDriveAuthorizationProbe.Failure) {
                 awaitingConsent = false
+                if (failure.code == 401) session = null
                 update(ProbeState.Failed(failure.reason, failure.code, failure.oauthError))
             } catch (failure: ApiException) {
                 awaitingConsent = false
@@ -186,21 +200,35 @@ private fun ProfileAuthorizationProbe(profileName: String, isCurrentProfile: () 
                 launchProbe {
                     val grant = Identity.getAuthorizationClient(context)
                         .getAuthorizationResultFromIntent(result.data)
-                    update(ProbeState.Verified(verifyPhoneResult(grant)))
+                    acceptSession(verifyPhoneResult(grant))
                 }
             }
         }
     }
 
-    val busy = state is ProbeState.Working || state is ProbeState.Consent || state is ProbeState.TvCode
-    if (state is ProbeState.TvCode) KeepScreenAwake()
+    val waitingForTv = state is ProbeState.TvCode
+    val busy = state is ProbeState.Working || state is ProbeState.Consent ||
+        waitingForTv || state is ProbeState.FileWorking
+    val connected = session
+    if (waitingForTv) KeepScreenAwake()
+
+    fun runTest(action: GoogleDriveFileProbe.Action) {
+        val grant = session ?: return
+        if (busy || operation?.isActive == true || !isCurrentProfile()) return
+        launchProbe(fileOperation = true) {
+            update(ProbeState.FileResult(grant.test(action, tv)))
+        }
+    }
 
     Card(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(
+            Modifier.padding(if (waitingForTv) 16.dp else 20.dp),
+            verticalArrangement = Arrangement.spacedBy(if (waitingForTv) 8.dp else 12.dp),
+        ) {
             Text(stringResource(R.string.gse_title), style = MaterialTheme.typography.titleMedium)
             // The user has already read the probe description before requesting a TV code.
             // Give the short-lived code and QR more room, particularly on 720p televisions.
-            if (state !is ProbeState.TvCode) {
+            if (!waitingForTv && connected == null) {
                 Text(
                     stringResource(R.string.gse_description),
                     style = MaterialTheme.typography.bodyMedium,
@@ -212,23 +240,42 @@ private fun ProfileAuthorizationProbe(profileName: String, isCurrentProfile: () 
                 style = MaterialTheme.typography.titleSmall,
             )
 
+            if (connected != null) {
+                Text(
+                    stringResource(R.string.gse_verified),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(stringResource(R.string.gse_account, connected.account.label))
+                Text(
+                    stringResource(R.string.gse_no_history),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
             when (val current = state) {
                 ProbeState.Idle -> Unit
                 ProbeState.Working -> Text(stringResource(R.string.gse_authorizing))
                 ProbeState.Consent -> Text(stringResource(R.string.gse_consent))
                 is ProbeState.TvCode -> TvAuthorizationInstructions(current.prompt)
-                is ProbeState.Verified -> {
+                ProbeState.Verified -> Unit
+                ProbeState.FileWorking -> Text(stringResource(R.string.gse_file_working))
+                is ProbeState.FileResult -> {
+                    val report = current.result
                     Text(
-                        stringResource(R.string.gse_verified),
+                        stringResource(when (report.action) {
+                            GoogleDriveFileProbe.Action.CREATE -> R.string.gse_file_created
+                            GoogleDriveFileProbe.Action.READ -> R.string.gse_file_read
+                            GoogleDriveFileProbe.Action.UPDATE -> R.string.gse_file_updated
+                        }),
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
-                    Text(stringResource(R.string.gse_account, current.account.label))
-                    Text(
-                        stringResource(R.string.gse_no_history),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    val writer = stringResource(if (report.writer == GoogleDriveFileProbe.Writer.TV)
+                        R.string.gse_writer_tv else R.string.gse_writer_phone)
+                    Text(stringResource(R.string.gse_file_revision, report.revision, writer))
+                    Text(stringResource(R.string.gse_file_marker, report.marker.take(8)))
                 }
                 is ProbeState.Failed -> {
                     Text(stringResource(current.reason), color = MaterialTheme.colorScheme.error)
@@ -251,51 +298,70 @@ private fun ProfileAuthorizationProbe(profileName: String, isCurrentProfile: () 
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Button(
-                    enabled = !busy,
-                    onClick = {
-                        if (!isCurrentProfile()) return@Button
-                        launchProbe {
-                            if (tv) {
-                                val account = GoogleDriveAuthorizationProbe.authorizeTv(context) {
-                                    update(ProbeState.TvCode(it))
-                                }
-                                update(ProbeState.Verified(account))
-                            } else {
-                                val availability = GoogleApiAvailability.getInstance()
-                                    .isGooglePlayServicesAvailable(context)
-                                if (availability != ConnectionResult.SUCCESS) {
-                                    throw GoogleDriveAuthorizationProbe.Failure(
-                                        R.string.gse_gms_unavailable, availability,
-                                    )
-                                }
-                                val result = requestPhoneAuthorization(context)
-                                if (!isCurrentProfile()) return@launchProbe
-                                if (result.hasResolution()) {
-                                    val pending = result.pendingIntent
-                                        ?: throw GoogleDriveAuthorizationProbe.Failure(R.string.gse_response_invalid)
-                                    awaitingConsent = true
-                                    update(ProbeState.Consent)
-                                    authorizationLauncher.launch(
-                                        IntentSenderRequest.Builder(pending.intentSender).build(),
-                                    )
+                if (connected == null) {
+                    Button(
+                        enabled = !busy,
+                        onClick = {
+                            if (busy || operation?.isActive == true || !isCurrentProfile()) return@Button
+                            session = null
+                            launchProbe {
+                                if (tv) {
+                                    val grant = GoogleDriveAuthorizationProbe.authorizeTv(context) {
+                                        update(ProbeState.TvCode(it))
+                                    }
+                                    acceptSession(grant)
                                 } else {
-                                    update(ProbeState.Verified(verifyPhoneResult(result)))
+                                    val availability = GoogleApiAvailability.getInstance()
+                                        .isGooglePlayServicesAvailable(context)
+                                    if (availability != ConnectionResult.SUCCESS) {
+                                        throw GoogleDriveAuthorizationProbe.Failure(
+                                            R.string.gse_gms_unavailable, availability,
+                                        )
+                                    }
+                                    val result = requestPhoneAuthorization(context)
+                                    if (!isCurrentProfile()) return@launchProbe
+                                    if (result.hasResolution()) {
+                                        val pending = result.pendingIntent
+                                            ?: throw GoogleDriveAuthorizationProbe.Failure(R.string.gse_response_invalid)
+                                        awaitingConsent = true
+                                        update(ProbeState.Consent)
+                                        authorizationLauncher.launch(
+                                            IntentSenderRequest.Builder(pending.intentSender).build(),
+                                        )
+                                    } else {
+                                        acceptSession(verifyPhoneResult(result))
+                                    }
                                 }
                             }
+                        },
+                    ) {
+                        Text(stringResource(R.string.gse_connect))
+                    }
+                } else {
+                    if (!tv) {
+                        Button(enabled = !busy, onClick = { runTest(GoogleDriveFileProbe.Action.CREATE) }) {
+                            Text(stringResource(R.string.gse_file_create_action))
                         }
-                    },
-                ) {
-                    Text(stringResource(R.string.gse_connect))
+                    }
+                    Button(enabled = !busy, onClick = { runTest(GoogleDriveFileProbe.Action.READ) }) {
+                        Text(stringResource(R.string.gse_file_read_action))
+                    }
+                    OutlinedButton(enabled = !busy, onClick = { runTest(GoogleDriveFileProbe.Action.UPDATE) }) {
+                        Text(stringResource(R.string.gse_file_update_action))
+                    }
                 }
-                if (busy && !awaitingConsent) {
+                if (busy && state !is ProbeState.FileWorking && !awaitingConsent) {
                     OutlinedButton(onClick = {
                         operation?.cancel()
+                        session = null
                         update(ProbeState.Idle)
                     }) { Text(stringResource(R.string.common_cancel)) }
-                } else if (state is ProbeState.Verified || state is ProbeState.Failed) {
-                    OutlinedButton(onClick = { update(ProbeState.Idle) }) {
-                        Text(stringResource(R.string.gse_clear))
+                } else if (!busy && (connected != null || state is ProbeState.Failed)) {
+                    OutlinedButton(onClick = {
+                        session = null
+                        update(ProbeState.Idle)
+                    }) {
+                        Text(stringResource(if (connected != null) R.string.gse_end_session else R.string.gse_clear))
                     }
                 }
             }
@@ -310,7 +376,7 @@ private fun ProfileAuthorizationProbe(profileName: String, isCurrentProfile: () 
  */
 @Composable
 private fun TvAuthorizationInstructions(prompt: GoogleDriveAuthorizationProbe.DevicePrompt) {
-    val qrSize = 208.dp
+    val qrSize = 184.dp
     val qrPadding = 12.dp
     val qrContentPx = with(LocalDensity.current) { (qrSize - qrPadding - qrPadding).roundToPx() }
     val qr = remember(prompt.verificationUrl, qrContentPx) {
@@ -326,7 +392,7 @@ private fun TvAuthorizationInstructions(prompt: GoogleDriveAuthorizationProbe.De
             ) {
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     TvAuthorizationText(prompt, hasQr = true)
                 }
@@ -335,7 +401,7 @@ private fun TvAuthorizationInstructions(prompt: GoogleDriveAuthorizationProbe.De
         } else {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 TvAuthorizationText(prompt, hasQr = qr != null)
                 if (qr != null) {

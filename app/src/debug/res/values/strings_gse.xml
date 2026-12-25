@@ -2,9 +2,9 @@
 <resources>
     <string name="app_name">OpenTV (Debug)</string>
     <string name="gse_mode">Google Drive</string>
-    <string name="gse_intro">Optional synchronization through your own Google Drive. This test only checks authorization.</string>
-    <string name="gse_title">Google Drive — authorization test</string>
-    <string name="gse_description">Verify authorization for files created or explicitly authorized for OpenTV in your Google Drive. This experimental build does not access files, synchronize watch history, or store tokens.</string>
+    <string name="gse_intro">Optional synchronization through your own Google Drive. This build tests a synthetic file only.</string>
+    <string name="gse_title">Google Drive — file interoperability test</string>
+    <string name="gse_description">Connect to test a single synthetic JSON file in your Google Drive. No watch history, providers or profile data will be uploaded. The access token is held only in memory during this session.</string>
     <string name="gse_default_profile">Default profile</string>
     <string name="gse_profile">Local profile: %1$s</string>
     <string name="gse_connect">Connect to Google Drive</string>
@@ -14,7 +14,7 @@
     <string name="gse_tv_waiting">Waiting for authorization…</string>
     <string name="gse_verified">Google Drive authorization verified</string>
     <string name="gse_account">Google account: %1$s</string>
-    <string name="gse_no_history">Account identity verified. No Drive files or watch history were read or uploaded, and no tokens were stored by OpenTV.</string>
+    <string name="gse_no_history">Account-level test: OpenTV Sync/otv-gse-test.json. Use one device at a time. No history is accessed and no tokens are saved to disk.</string>
     <string name="gse_clear">Clear test result</string>
     <string name="gse_client_missing">The local TV test configuration is missing. Provision otv-gse-tv-client.json using ADB, then retry.</string>
     <string name="gse_client_invalid">The local TV client configuration is invalid.</string>
@@ -28,10 +28,30 @@
     <string name="gse_identity_missing">Google Drive did not return a verifiable account identity.</string>
     <string name="gse_gms_unavailable">Google Play Services is unavailable on this device.</string>
     <string name="gse_gms_failed">Android Google authorization failed.</string>
-    <string name="gse_network_failed">Could not reach Google. Check your connection and try again.</string>
-    <string name="gse_unexpected_failed">The experimental authorization check could not be completed.</string>
+    <string name="gse_network_failed">Could not reach Google. Check your connection. If a write was attempted, read before retrying.</string>
+    <string name="gse_unexpected_failed">The experimental test could not be completed. Read before retrying a write.</string>
     <string name="gse_error_code">Diagnostic code: %1$d</string>
     <string name="gse_oauth_error">OAuth error: %1$s</string>
     <string name="gse_tv_qr_instructions">Scan the QR code with your phone camera or open the address below. Enter the displayed code and choose the Google account for this profile.</string>
     <string name="gse_tv_qr_description">QR code linking to the Google device authorization page</string>
+    <string name="gse_end_session">End test session</string>
+    <string name="gse_file_create_action">Create test file</string>
+    <string name="gse_file_read_action">Read test file</string>
+    <string name="gse_file_update_action">Update test file</string>
+    <string name="gse_file_working">Testing the file in Google Drive…</string>
+    <string name="gse_file_created">Test file created and read back</string>
+    <string name="gse_file_read">Test file read successfully</string>
+    <string name="gse_file_updated">Test file updated and read back</string>
+    <string name="gse_file_revision">Revision: %1$d • Last writer: %2$s</string>
+    <string name="gse_file_marker">Test marker: %1$s</string>
+    <string name="gse_writer_phone">Android phone</string>
+    <string name="gse_writer_tv">TV</string>
+    <string name="gse_folder_missing">Test folder not found or not accessible. Create it on the phone first, using the same Google account.</string>
+    <string name="gse_file_missing">Test file not found or not accessible. Create it on the phone first, using the same Google account.</string>
+    <string name="gse_file_exists">The test file already exists. Read it instead; creation never overwrites it.</string>
+    <string name="gse_file_duplicate">Multiple marked test items were found. No file was overwritten. Inspect the test folder manually.</string>
+    <string name="gse_file_invalid">The test item or response has an unexpected format. The operation was stopped. Read before retrying a write.</string>
+    <string name="gse_file_search_failed">The test item search could not be completed safely. No file was overwritten.</string>
+    <string name="gse_file_verify_failed">The returned content differs from the test write. Read the file before retrying.</string>
+    <string name="gse_file_http_failed">Google Drive rejected the file request. If a write was attempted, read before retrying. Reconnect if authorization expired.</string>
 </resources>

@@ -13,6 +13,9 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -23,7 +26,8 @@ import org.json.JSONObject
 /**
  * Debug-only authorization proof. Requests only drive.file and validates the grant by
  * reading the Drive account identity. A pane-scoped session can run explicit synthetic file tests.
- * No refresh token or access token is persisted, and no history is exported.
+ * On TV, only the verified refresh credential is encrypted locally per profile.
+ * Access tokens remain in memory; no history is exported.
  * The limited-input client configuration is provided via ADB into app-private no-backup storage.
  */
 internal object GoogleDriveAuthorizationProbe {
@@ -34,6 +38,7 @@ internal object GoogleDriveAuthorizationProbe {
     private const val DEVICE_ENDPOINT = "https://oauth2.googleapis.com/device/code"
     private const val TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
     private const val DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+    private val tvAuthMutex = Mutex()
     private const val ABOUT_ENDPOINT = "https://www.googleapis.com/drive/v3/about"
 
     // Deliberately NOT ServiceLocator.httpClient: that client has a media-server auth interceptor.
@@ -49,7 +54,15 @@ internal object GoogleDriveAuthorizationProbe {
 
     // Not data classes: do not accidentally stringify account identifiers, secrets or responses.
     class Account(val label: String, val permissionId: String)
-    class Session internal constructor(val account: Account, private val accessToken: String) {
+    class Session internal constructor(
+        val account: Account,
+        private val accessToken: String,
+        private val expiresAtElapsed: Long? = null,
+        val restored: Boolean = false,
+    ) {
+        fun needsRefresh(): Boolean =
+            expiresAtElapsed?.let { SystemClock.elapsedRealtime() + 60_000L >= it } ?: false
+
         suspend fun test(action: GoogleDriveFileProbe.Action, tv: Boolean): GoogleDriveFileProbe.Result =
             GoogleDriveFileProbe.run(
                 http, accessToken, action,
@@ -103,8 +116,11 @@ internal object GoogleDriveAuthorizationProbe {
     }
 
     private suspend fun execute(request: Request): Reply = withContext(Dispatchers.IO) {
+        ensureActive()
         http.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
+            val source = response.body?.source()
+            if (source?.request(65_537L) == true) throw Failure(R.string.gse_response_invalid)
+            val body = source?.readUtf8().orEmpty()
             // Do not expose OAuth error_description, URLs, headers or response bodies to logs/UI.
             val json = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
             Reply(response.code, json)
@@ -132,16 +148,97 @@ internal object GoogleDriveAuthorizationProbe {
 
         val user = reply.json.optJSONObject("user")
             ?: throw Failure(R.string.gse_identity_missing)
-        val label = user.optString("emailAddress").ifBlank { user.optString("displayName") }
-        val permissionId = user.optString("permissionId")
+        val label = (user.opt("emailAddress") as? String).orEmpty()
+            .ifBlank { (user.opt("displayName") as? String).orEmpty() }
+        val permissionId = (user.opt("permissionId") as? String).orEmpty()
         if (label.isBlank() || permissionId.isBlank()) throw Failure(R.string.gse_identity_missing)
         return Account(label, permissionId)
     }
 
-    /** The UI owns the coroutine. Leaving the pane or cancelling stops future polling requests. */
-    suspend fun authorizeTv(
+    // Serialize local TV authorization, refresh and disconnect throughout the process.
+    // No network request is initiated simply because another profile has a saved record.
+    suspend fun restoreTv(context: Context, profileId: Long): Session? = tvAuthMutex.withLock {
+        restoreTvLocked(context, profileId)
+    }
+
+    suspend fun connectTv(
         context: Context,
+        profileId: Long,
         onPrompt: (DevicePrompt) -> Unit,
+        onSaving: () -> Unit,
+    ): Session = tvAuthMutex.withLock {
+        restoreTvLocked(context, profileId) ?: authorizeTvLocked(context, profileId, onPrompt, onSaving)
+    }
+
+    suspend fun refreshIfNeeded(context: Context, profileId: Long, session: Session): Session {
+        if (!session.needsRefresh()) return session
+        return tvAuthMutex.withLock {
+            val restored = restoreTvLocked(context, profileId)
+                ?: throw Failure(R.string.gse_refresh_expired)
+            if (restored.account.permissionId != session.account.permissionId) {
+                throw Failure(R.string.gse_saved_account_mismatch)
+            }
+            restored
+        }
+    }
+
+    suspend fun disconnectTv(context: Context, profileId: Long) = tvAuthMutex.withLock {
+        GoogleDriveTvSessionStore.forget(context, profileId)
+    }
+
+    private suspend fun verifiedTvSession(reply: Reply, restored: Boolean): Session {
+        val access = reply.json.opt("access_token") as? String ?: throw Failure(R.string.gse_response_invalid)
+        val expires = reply.json.optLong("expires_in", 0L)
+        val scopes = reply.json.optString("scope")
+        if (scopes.isNotBlank() && SCOPE !in scopes.split(Regex("\\s+"))) {
+            throw Failure(R.string.gse_scope_missing)
+        }
+        if (access.isBlank() || expires <= 0L ||
+            !reply.json.optString("token_type").equals("Bearer", ignoreCase = true)
+        ) throw Failure(R.string.gse_response_invalid)
+        val expiresAt = SystemClock.elapsedRealtime() + expires.coerceAtMost(86_400L) * 1000L
+        return Session(verifyAccount(access), access, expiresAt, restored)
+    }
+
+    private suspend fun restoreTvLocked(context: Context, profileId: Long): Session? {
+        val saved = GoogleDriveTvSessionStore.read(context, profileId) ?: return null
+        val client = readTvClient(context)
+        if (client.id != saved.clientId) throw Failure(R.string.gse_saved_client_changed)
+        val reply = post(
+            TOKEN_ENDPOINT,
+            "client_id" to client.id,
+            "client_secret" to client.secret,
+            "refresh_token" to saved.refreshToken,
+            "grant_type" to "refresh_token",
+        )
+        if (!reply.successful) {
+            if (reply.json.optString("error") == "invalid_grant") {
+                // Definitive expiration/revocation. Do not launch new consent automatically.
+                GoogleDriveTvSessionStore.forget(context, profileId)
+                throw oauthFailure(R.string.gse_refresh_expired, reply)
+            }
+            // Network/client/server errors do not destroy a potentially valid credential.
+            throw oauthFailure(R.string.gse_refresh_failed, reply)
+        }
+        val session = verifiedTvSession(reply, restored = true)
+        if (session.account.permissionId != saved.permissionId) {
+            throw Failure(R.string.gse_saved_account_mismatch)
+        }
+        val replacement = (reply.json.opt("refresh_token") as? String).orEmpty().ifBlank { saved.refreshToken }
+        if (replacement != saved.refreshToken || session.account.label != saved.label) {
+            GoogleDriveTvSessionStore.save(context, profileId, GoogleDriveTvSessionStore.Saved(
+                client.id, session.account.permissionId, session.account.label, replacement,
+            ))
+        }
+        return session
+    }
+
+    /** The UI owns the coroutine. Leaving the pane or cancelling stops future polling requests. */
+    private suspend fun authorizeTvLocked(
+        context: Context,
+        profileId: Long,
+        onPrompt: (DevicePrompt) -> Unit,
+        onSaving: () -> Unit,
     ): Session {
         val client = readTvClient(context)
         val start = post(DEVICE_ENDPOINT, "client_id" to client.id, "scope" to SCOPE)
@@ -179,13 +276,14 @@ internal object GoogleDriveAuthorizationProbe {
             )
             if (SystemClock.elapsedRealtime() >= deadline) throw Failure(R.string.gse_code_expired)
             if (token.successful) {
-                val access = token.json.optString("access_token")
-                val scopes = token.json.optString("scope")
-                if (scopes.isNotBlank() && SCOPE !in scopes.split(Regex("\\s+"))) {
-                    throw Failure(R.string.gse_scope_missing)
-                }
-                // Deliberately do not extract or persist the refresh token in this first test.
-                return openSession(access)
+                onSaving()
+                val session = verifiedTvSession(token, restored = false)
+                val refresh = (token.json.opt("refresh_token") as? String).orEmpty()
+                if (refresh.isBlank()) throw Failure(R.string.gse_refresh_missing)
+                GoogleDriveTvSessionStore.save(context, profileId, GoogleDriveTvSessionStore.Saved(
+                    client.id, session.account.permissionId, session.account.label, refresh,
+                ))
+                return session
             }
 
             when (token.json.optString("error")) {

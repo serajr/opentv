@@ -54,4 +54,20 @@
     <string name="gse_file_search_failed">The test item search could not be completed safely. No file was overwritten.</string>
     <string name="gse_file_verify_failed">The returned content differs from the test write. Read the file before retrying.</string>
     <string name="gse_file_http_failed">Google Drive rejected the file request. If a write was attempted, read before retrying. Reconnect if authorization expired.</string>
+    <string name="gse_tv_persistent_description">Connect once using the QR code. The verified TV authorization will be encrypted on this device for this local profile. This test accesses only the synthetic file, never watch history.</string>
+    <string name="gse_tv_no_history">Account-level file test: OpenTV Sync/otv-gse-test.json. Use one device at a time. TV authorization is encrypted locally; no history is accessed.</string>
+    <string name="gse_tv_restoring">Checking saved TV authorization…</string>
+    <string name="gse_tv_saving">Verifying the account and saving authorization securely…</string>
+    <string name="gse_tv_disconnecting">Removing authorization from this TV and profile…</string>
+    <string name="gse_tv_saved">Google Drive connected — authorization saved securely</string>
+    <string name="gse_tv_restored">Google Drive reconnected — saved authorization verified</string>
+    <string name="gse_tv_retry">Connect or retry</string>
+    <string name="gse_tv_disconnect">Disconnect on this TV</string>
+    <string name="gse_refresh_expired">Saved authorization expired or was revoked. Connect again using the QR code.</string>
+    <string name="gse_refresh_failed">Could not renew the saved Google authorization. Retry; the saved credential has been retained.</string>
+    <string name="gse_refresh_missing">Google did not return a refresh token. Persistent authorization could not be saved.</string>
+    <string name="gse_saved_client_changed">The TV OAuth client differs from the saved configuration. Disconnect on this TV before connecting again.</string>
+    <string name="gse_saved_account_mismatch">The renewed Google account does not match the saved account. File access was stopped. Disconnect on this TV before connecting again.</string>
+    <string name="gse_secure_store_failed">Secure TV authorization storage could not be verified. No plaintext fallback is allowed. Retry or disconnect on this TV.</string>
+    <string name="gse_tv_title">Google Drive — authorization persistence and file test</string>
 </resources>

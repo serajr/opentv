@@ -54,4 +54,20 @@
     <string name="gse_file_search_failed">Não foi possível concluir a busca do item de teste com segurança. Nenhum arquivo foi sobrescrito.</string>
     <string name="gse_file_verify_failed">O conteúdo retornado difere da gravação de teste. Leia o arquivo antes de tentar novamente.</string>
     <string name="gse_file_http_failed">O Google Drive recusou a solicitação do arquivo. Se tentou gravar, leia antes de tentar novamente. Reconecte-se caso a autorização tenha expirado.</string>
+    <string name="gse_tv_persistent_description">Conecte-se uma vez pelo QR Code. A autorização verificada da TV será criptografada neste dispositivo para este perfil local. O teste acessa apenas o arquivo fictício, nunca o histórico.</string>
+    <string name="gse_tv_no_history">Teste por conta: OpenTV Sync/otv-gse-test.json. Use um dispositivo por vez. A autorização da TV fica criptografada localmente; o histórico não é acessado.</string>
+    <string name="gse_tv_restoring">Verificando autorização salva na TV…</string>
+    <string name="gse_tv_saving">Verificando a conta e salvando a autorização com segurança…</string>
+    <string name="gse_tv_disconnecting">Removendo a autorização desta TV e deste perfil…</string>
+    <string name="gse_tv_saved">Google Drive conectado — autorização salva com segurança</string>
+    <string name="gse_tv_restored">Google Drive reconectado — autorização salva verificada</string>
+    <string name="gse_tv_retry">Conectar ou tentar novamente</string>
+    <string name="gse_tv_disconnect">Desconectar nesta TV</string>
+    <string name="gse_refresh_expired">A autorização salva expirou ou foi revogada. Conecte-se novamente pelo QR Code.</string>
+    <string name="gse_refresh_failed">Não foi possível renovar a autorização Google salva. Tente novamente; a credencial salva foi preservada.</string>
+    <string name="gse_refresh_missing">O Google não retornou um token de renovação. Não foi possível salvar a autorização persistente.</string>
+    <string name="gse_saved_client_changed">O cliente OAuth da TV difere da configuração salva. Desconecte nesta TV antes de conectar novamente.</string>
+    <string name="gse_saved_account_mismatch">A conta Google renovada não corresponde à conta salva. O acesso ao arquivo foi interrompido. Desconecte nesta TV antes de conectar novamente.</string>
+    <string name="gse_secure_store_failed">Não foi possível verificar o armazenamento seguro da autorização da TV. Não é permitido armazenar sem criptografia. Tente novamente ou desconecte nesta TV.</string>
+    <string name="gse_tv_title">Google Drive — teste de persistência e arquivos</string>
 </resources>

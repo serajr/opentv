@@ -60,6 +60,7 @@ import app.opentv.sync.SyncFailure
 import app.opentv.sync.SharingDevices
 import app.opentv.sync.SharingDevice
 import app.opentv.sync.DeviceCopy
+import app.opentv.sync.prepareGoogleDriveProfileDeletion
 import app.opentv.sync.SyncEngine
 import app.opentv.sync.SyncServer
 import kotlinx.serialization.json.Json
@@ -2007,6 +2008,7 @@ class ProfilesViewModel(app: Application) : AndroidViewModel(app) {
         // The base profile stays — there is always at least one to be.
         if (id == 1L) return
         viewModelScope.launch {
+            if (!prepareGoogleDriveProfileDeletion(getApplication(), id)) return@launch
             graph.trakt?.signOut(id)
             graph.profiles.deletePositions(id)
             graph.profiles.delete(id)

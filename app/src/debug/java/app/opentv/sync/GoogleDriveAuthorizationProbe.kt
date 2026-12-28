@@ -24,8 +24,9 @@ import okhttp3.Request
 import org.json.JSONObject
 
 /**
- * Debug-only authorization proof. Requests only drive.file and validates the grant by
- * reading the Drive account identity. A pane-scoped session can run explicit synthetic file tests.
+ * Debug-only Google Drive authorization. Requests drive.file and verifies the account identity.
+ * A pane-scoped session can list, create and verify explicit cloud profile descriptors.
+ * The previous synthetic test helper remains available internally for regression checks.
  * On TV, only the verified refresh credential is encrypted locally per profile.
  * Access tokens remain in memory; no history is exported.
  * The limited-input client configuration is provided via ADB into app-private no-backup storage.
@@ -53,7 +54,7 @@ internal object GoogleDriveAuthorizationProbe {
         .build()
 
     // Not data classes: do not accidentally stringify account identifiers, secrets or responses.
-    class Account(val label: String, val permissionId: String)
+    class Account(val label: String, val permissionId: String, val email: String?)
     class Session internal constructor(
         val account: Account,
         private val accessToken: String,
@@ -62,6 +63,15 @@ internal object GoogleDriveAuthorizationProbe {
     ) {
         fun needsRefresh(): Boolean =
             expiresAtElapsed?.let { SystemClock.elapsedRealtime() + 60_000L >= it } ?: false
+
+        suspend fun listSlots(): List<GoogleDriveProfileSlots.Slot> =
+            GoogleDriveProfileSlots.list(http, accessToken)
+
+        suspend fun createSlot(label: String): GoogleDriveProfileSlots.Slot =
+            GoogleDriveProfileSlots.create(http, accessToken, label)
+
+        suspend fun verifySlot(slot: GoogleDriveProfileSlots.Slot): GoogleDriveProfileSlots.Slot =
+            GoogleDriveProfileSlots.verify(http, accessToken, slot)
 
         suspend fun test(action: GoogleDriveFileProbe.Action, tv: Boolean): GoogleDriveFileProbe.Result =
             GoogleDriveFileProbe.run(
@@ -148,11 +158,11 @@ internal object GoogleDriveAuthorizationProbe {
 
         val user = reply.json.optJSONObject("user")
             ?: throw Failure(R.string.gse_identity_missing)
-        val label = (user.opt("emailAddress") as? String).orEmpty()
-            .ifBlank { (user.opt("displayName") as? String).orEmpty() }
+        val email = (user.opt("emailAddress") as? String)?.takeIf { it.isNotBlank() }
+        val label = email ?: (user.opt("displayName") as? String).orEmpty()
         val permissionId = (user.opt("permissionId") as? String).orEmpty()
         if (label.isBlank() || permissionId.isBlank()) throw Failure(R.string.gse_identity_missing)
-        return Account(label, permissionId)
+        return Account(label, permissionId, email)
     }
 
     // Serialize local TV authorization, refresh and disconnect throughout the process.
@@ -166,8 +176,15 @@ internal object GoogleDriveAuthorizationProbe {
         profileId: Long,
         onPrompt: (DevicePrompt) -> Unit,
         onSaving: () -> Unit,
+        expectedPermissionId: String? = null,
     ): Session = tvAuthMutex.withLock {
-        restoreTvLocked(context, profileId) ?: authorizeTvLocked(context, profileId, onPrompt, onSaving)
+        val restored = restoreTvLocked(context, profileId)
+        if (restored != null) {
+            if (expectedPermissionId != null && restored.account.permissionId != expectedPermissionId) {
+                throw Failure(R.string.gse_saved_account_mismatch)
+            }
+            restored
+        } else authorizeTvLocked(context, profileId, onPrompt, onSaving, expectedPermissionId)
     }
 
     suspend fun refreshIfNeeded(context: Context, profileId: Long, session: Session): Session {
@@ -201,6 +218,7 @@ internal object GoogleDriveAuthorizationProbe {
     }
 
     private suspend fun restoreTvLocked(context: Context, profileId: Long): Session? {
+        if (GoogleDriveProfileLinkStore.isRetired(profileId)) throw Failure(R.string.gse_link_store_failed)
         val saved = GoogleDriveTvSessionStore.read(context, profileId) ?: return null
         val client = readTvClient(context)
         if (client.id != saved.clientId) throw Failure(R.string.gse_saved_client_changed)
@@ -239,7 +257,9 @@ internal object GoogleDriveAuthorizationProbe {
         profileId: Long,
         onPrompt: (DevicePrompt) -> Unit,
         onSaving: () -> Unit,
+        expectedPermissionId: String?,
     ): Session {
+        if (GoogleDriveProfileLinkStore.isRetired(profileId)) throw Failure(R.string.gse_link_store_failed)
         val client = readTvClient(context)
         val start = post(DEVICE_ENDPOINT, "client_id" to client.id, "scope" to SCOPE)
         if (!start.successful) throw oauthFailure(R.string.gse_device_request_failed, start)
@@ -278,6 +298,10 @@ internal object GoogleDriveAuthorizationProbe {
             if (token.successful) {
                 onSaving()
                 val session = verifiedTvSession(token, restored = false)
+                if (expectedPermissionId != null && session.account.permissionId != expectedPermissionId) {
+                    throw Failure(R.string.gse_saved_account_mismatch)
+                }
+                if (GoogleDriveProfileLinkStore.isRetired(profileId)) throw Failure(R.string.gse_link_store_failed)
                 val refresh = (token.json.opt("refresh_token") as? String).orEmpty()
                 if (refresh.isBlank()) throw Failure(R.string.gse_refresh_missing)
                 GoogleDriveTvSessionStore.save(context, profileId, GoogleDriveTvSessionStore.Saved(

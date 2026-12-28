@@ -5,6 +5,8 @@
  */
 package app.opentv.ui.settings
 
+import android.accounts.Account
+import android.accounts.AccountManager
 import android.app.Activity
 import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
@@ -56,7 +59,8 @@ import app.opentv.core.ServiceLocator
 import app.opentv.core.isTelevisionDevice
 import app.opentv.pairing.QrCodes
 import app.opentv.sync.GoogleDriveAuthorizationProbe
-import app.opentv.sync.GoogleDriveFileProbe
+import app.opentv.sync.GoogleDriveProfileLinkStore
+import app.opentv.sync.GoogleDriveProfileSlots
 import app.opentv.ui.ChoiceChip
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
@@ -89,41 +93,47 @@ internal fun GoogleDriveProbePane() {
     val profileId by graph.settings.activeProfileId.collectAsState()
     val profileFlow = remember(graph) { graph.profiles.observeAll() }
     val profiles by profileFlow.collectAsState(initial = emptyList())
-    val name = profiles.firstOrNull { it.id == profileId }?.name
-        ?: stringResource(R.string.gse_default_profile)
-
-    // Snapshot the actual ID rather than capturing the delegated Compose state.
-    val localProfileId = profileId
+    val profile = profiles.firstOrNull { it.id == profileId }
+    // Do not authorize or persist against an ID that has not been loaded from the database.
+    if (profile == null) {
+        Text(stringResource(R.string.gse_profile_loading))
+        return
+    }
+    val localProfileId = profile.id
     key(localProfileId) {
-        ProfileAuthorizationProbe(
-            profileId = localProfileId,
-            profileName = name,
-            isCurrentProfile = { graph.settings.activeProfileId.value == localProfileId },
-        )
+        ProfileAuthorizationProbe(localProfileId, profile.name) {
+            graph.settings.activeProfileId.value == localProfileId &&
+                !GoogleDriveProfileLinkStore.isRetired(localProfileId)
+        }
     }
 }
 
-private sealed interface ProbeState {
-    data object Idle : ProbeState
-    data object Working : ProbeState
-    data object Restoring : ProbeState
-    data object Saving : ProbeState
-    data object Disconnecting : ProbeState
-    data object Consent : ProbeState
-    class TvCode(val prompt: GoogleDriveAuthorizationProbe.DevicePrompt) : ProbeState
-    data object Verified : ProbeState
-    data object FileWorking : ProbeState
-    class FileResult(val result: GoogleDriveFileProbe.Result) : ProbeState
-    class Failed(
-        @StringRes val reason: Int,
-        val code: Int? = null,
-        val oauthError: String? = null,
-    ) : ProbeState
+private sealed interface PaneState {
+    data object Loading : PaneState
+    data object Idle : PaneState
+    data object ChoosingAccount : PaneState
+    data object Consent : PaneState
+    data object Authorizing : PaneState
+    data object Restoring : PaneState
+    data object Saving : PaneState
+    data object CloudWorking : PaneState
+    data object LocalWorking : PaneState
+    data object NeedsConsent : PaneState
+    class TvCode(val prompt: GoogleDriveAuthorizationProbe.DevicePrompt) : PaneState
+    class Failed(@StringRes val reason: Int, val code: Int? = null, val oauthError: String? = null) : PaneState
 }
 
-private suspend fun requestPhoneAuthorization(context: Context): AuthorizationResult =
+private sealed interface Confirmation {
+    class Create(val label: String) : Confirmation
+    class Bind(val slot: GoogleDriveProfileSlots.Slot) : Confirmation
+    data object Unlink : Confirmation
+    data object Disconnect : Confirmation
+}
+
+private suspend fun requestPhoneAuthorization(context: Context, selectedAccount: String): AuthorizationResult =
     suspendCancellableCoroutine { continuation ->
         val request = AuthorizationRequest.builder()
+            .setAccount(Account(selectedAccount, "com.google"))
             .setRequestedScopes(listOf(Scope(GoogleDriveAuthorizationProbe.SCOPE)))
             .build()
         Identity.getAuthorizationClient(context).authorize(request)
@@ -137,12 +147,19 @@ private suspend fun requestPhoneAuthorization(context: Context): AuthorizationRe
             }
     }
 
-private suspend fun verifyPhoneResult(result: AuthorizationResult): GoogleDriveAuthorizationProbe.Session {
+private suspend fun verifyPhoneResult(
+    result: AuthorizationResult, selectedAccount: String,
+): GoogleDriveAuthorizationProbe.Session {
     val token = result.accessToken
     if (GoogleDriveAuthorizationProbe.SCOPE !in result.grantedScopes || token.isNullOrBlank()) {
         throw GoogleDriveAuthorizationProbe.Failure(R.string.gse_scope_missing)
     }
-    return GoogleDriveAuthorizationProbe.openSession(token)
+    val session = GoogleDriveAuthorizationProbe.openSession(token)
+    // The Drive permission ID remains the authoritative identity for the saved link.
+    if (session.account.email?.equals(selectedAccount, ignoreCase = true) == false) {
+        throw GoogleDriveAuthorizationProbe.Failure(R.string.gse_saved_account_mismatch)
+    }
+    return session
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -155,281 +172,420 @@ private fun ProfileAuthorizationProbe(
     val context = LocalContext.current
     val tv = remember(context) { context.isTelevisionDevice() }
     val scope = rememberCoroutineScope()
-    var state by remember { mutableStateOf<ProbeState>(if (tv) ProbeState.Restoring else ProbeState.Idle) }
+    var state by remember { mutableStateOf<PaneState>(PaneState.Loading) }
     var operation by remember { mutableStateOf<Job?>(null) }
-    var awaitingConsent by remember { mutableStateOf(false) }
-    // A short-lived access token is held only by this pane's session; no rememberSaveable.
-    // TV refresh credentials are managed independently by the encrypted local store.
+    var link by remember { mutableStateOf<GoogleDriveProfileLinkStore.Link?>(null) }
+    var loaded by remember { mutableStateOf(false) }
+    var verifiedLink by remember { mutableStateOf(false) }
+    var slots by remember { mutableStateOf<List<GoogleDriveProfileSlots.Slot>?>(null) }
     var session by remember { mutableStateOf<GoogleDriveAuthorizationProbe.Session?>(null) }
+    var phoneAccount by remember { mutableStateOf<String?>(null) }
+    var pendingPhoneAccount by remember { mutableStateOf<String?>(null) }
+    var confirmation by remember { mutableStateOf<Confirmation?>(null) }
 
-    fun update(next: ProbeState) {
+    fun checkCurrent() {
+        if (!isCurrentProfile()) throw CancellationException("Profile changed")
+    }
+
+    fun update(next: PaneState) {
         if (isCurrentProfile()) state = next
     }
 
-    fun acceptSession(grant: GoogleDriveAuthorizationProbe.Session) {
-        if (isCurrentProfile()) {
-            session = grant
-            update(ProbeState.Verified)
-        }
-    }
-
-    fun launchProbe(fileOperation: Boolean = false, block: suspend () -> Unit) {
-        operation?.cancel()
-        update(if (fileOperation) ProbeState.FileWorking else ProbeState.Working)
+    fun launchWork(initial: PaneState, block: suspend () -> Unit) {
+        if (operation?.isActive == true || !isCurrentProfile()) return
+        update(initial)
         operation = scope.launch {
             try {
-                if (isCurrentProfile()) block()
+                checkCurrent()
+                block()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: GoogleDriveAuthorizationProbe.Failure) {
                 ensureActive()
-                awaitingConsent = false
+                pendingPhoneAccount = null
                 if (failure.code == 401 || failure.reason in setOf(
                         R.string.gse_refresh_expired, R.string.gse_refresh_failed,
                         R.string.gse_saved_account_mismatch, R.string.gse_saved_client_changed,
                         R.string.gse_secure_store_failed, R.string.gse_scope_missing,
                     )
-                ) session = null
-                update(ProbeState.Failed(failure.reason, failure.code, failure.oauthError))
+                ) {
+                    session = null
+                    verifiedLink = false
+                    slots = null
+                }
+                update(PaneState.Failed(failure.reason, failure.code, failure.oauthError))
             } catch (failure: ApiException) {
                 ensureActive()
-                awaitingConsent = false
-                update(ProbeState.Failed(R.string.gse_gms_failed, failure.statusCode))
+                pendingPhoneAccount = null
+                update(PaneState.Failed(R.string.gse_gms_failed, failure.statusCode))
             } catch (_: IOException) {
                 ensureActive()
-                awaitingConsent = false
-                update(ProbeState.Failed(R.string.gse_network_failed))
+                pendingPhoneAccount = null
+                update(PaneState.Failed(R.string.gse_network_failed))
             } catch (_: Exception) {
                 ensureActive()
-                awaitingConsent = false
-                update(ProbeState.Failed(R.string.gse_unexpected_failed))
+                pendingPhoneAccount = null
+                update(PaneState.Failed(R.string.gse_unexpected_failed))
             }
         }
+    }
+
+    suspend fun freshSession(): GoogleDriveAuthorizationProbe.Session {
+        checkCurrent()
+        val old = session ?: throw GoogleDriveAuthorizationProbe.Failure(R.string.gse_scope_missing)
+        val grant = if (tv) GoogleDriveAuthorizationProbe.refreshIfNeeded(context, profileId, old) else old
+        checkCurrent()
+        if (link?.permissionId?.let { it != grant.account.permissionId } == true) {
+            throw GoogleDriveAuthorizationProbe.Failure(R.string.gse_saved_account_mismatch)
+        }
+        session = grant
+        return grant
+    }
+
+    suspend fun refreshCloud() {
+        verifiedLink = false
+        slots = null
+        update(PaneState.CloudWorking)
+        val grant = freshSession()
+        val saved = link
+        if (saved == null) {
+            val available = grant.listSlots()
+            checkCurrent()
+            slots = available
+        } else {
+            grant.verifySlot(saved.slot)
+            checkCurrent()
+            verifiedLink = true
+        }
+        update(PaneState.Idle)
+    }
+
+    suspend fun acceptSession(grant: GoogleDriveAuthorizationProbe.Session, selectedAccount: String? = null) {
+        checkCurrent()
+        val saved = link
+        if (saved != null && (saved.permissionId != grant.account.permissionId ||
+                saved.phoneAccount != selectedAccount)) {
+            throw GoogleDriveAuthorizationProbe.Failure(R.string.gse_saved_account_mismatch)
+        }
+        session = grant
+        phoneAccount = selectedAccount
+        pendingPhoneAccount = null
+        refreshCloud()
     }
 
     val authorizationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
-        // Ignore a late result from a dismissed probe or another profile.
-        if (awaitingConsent && isCurrentProfile()) {
-            awaitingConsent = false
+        val selected = pendingPhoneAccount
+        if (state is PaneState.Consent && selected != null && isCurrentProfile()) {
             if (result.resultCode != Activity.RESULT_OK) {
-                update(ProbeState.Failed(R.string.gse_access_denied))
+                pendingPhoneAccount = null
+                update(PaneState.Failed(R.string.gse_access_denied))
             } else {
-                launchProbe {
+                launchWork(PaneState.Authorizing) {
                     val grant = Identity.getAuthorizationClient(context)
                         .getAuthorizationResultFromIntent(result.data)
-                    acceptSession(verifyPhoneResult(grant))
+                    acceptSession(verifyPhoneResult(grant, selected), selected)
                 }
             }
         }
     }
 
-    // Opening this selected pane is the only automatic trigger in T1. If there is
-    // no local credential, stay idle; never start a device-code flow automatically.
-    LaunchedEffect(tv, profileId) {
-        if (tv && isCurrentProfile()) {
-            launchProbe {
-                update(ProbeState.Restoring)
-                val grant = GoogleDriveAuthorizationProbe.restoreTv(context, profileId)
-                if (grant == null) update(ProbeState.Idle) else acceptSession(grant)
+    fun checkPlayServices() {
+        val availability = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context)
+        if (availability != ConnectionResult.SUCCESS) {
+            throw GoogleDriveAuthorizationProbe.Failure(R.string.gse_gms_unavailable, availability)
+        }
+    }
+
+    suspend fun authorizePhone(selected: String, interactive: Boolean) {
+        checkPlayServices()
+        val result = requestPhoneAuthorization(context, selected)
+        checkCurrent()
+        if (result.hasResolution()) {
+            if (!interactive) {
+                // Never open a consent screen merely because the user entered settings.
+                update(PaneState.NeedsConsent)
+                return
+            }
+            val pending = result.pendingIntent
+                ?: throw GoogleDriveAuthorizationProbe.Failure(R.string.gse_response_invalid)
+            pendingPhoneAccount = selected
+            update(PaneState.Consent)
+            authorizationLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+        } else {
+            acceptSession(verifyPhoneResult(result, selected), selected)
+        }
+    }
+
+    val accountPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (state is PaneState.ChoosingAccount && isCurrentProfile()) {
+            val name = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+            val type = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_TYPE)
+            if (result.resultCode != Activity.RESULT_OK || name.isNullOrBlank() || type != "com.google") {
+                update(PaneState.Failed(R.string.gse_access_denied))
+            } else {
+                launchWork(PaneState.Authorizing) { authorizePhone(name, interactive = true) }
             }
         }
     }
 
-    val waitingForTv = state is ProbeState.TvCode
-    val busy = state is ProbeState.Working || state is ProbeState.Consent ||
-        state is ProbeState.Restoring || state is ProbeState.Saving ||
-        state is ProbeState.Disconnecting || waitingForTv || state is ProbeState.FileWorking
-    val connected = session
+    // Restore only the selected local profile. TV retains the encrypted 04-T1 authorization.
+    // Mobile uses its saved account with Google Play Services; no refresh token is stored.
+    LaunchedEffect(profileId) {
+        launchWork(PaneState.Loading) {
+            link = GoogleDriveProfileLinkStore.read(context, profileId)
+            checkCurrent()
+            loaded = true
+            if (tv) {
+                update(PaneState.Restoring)
+                val grant = GoogleDriveAuthorizationProbe.restoreTv(context, profileId)
+                if (grant == null) update(PaneState.Idle) else acceptSession(grant)
+            } else {
+                val savedAccount = link?.phoneAccount
+                if (savedAccount == null) update(PaneState.Idle) else {
+                    update(PaneState.Restoring)
+                    authorizePhone(savedAccount, interactive = false)
+                }
+            }
+        }
+    }
+
+    val waitingForTv = state is PaneState.TvCode
+    val busy = when (state) {
+        PaneState.Idle, PaneState.NeedsConsent, is PaneState.Failed -> false
+        else -> true
+    }
     if (waitingForTv) KeepScreenAwake()
 
-    fun runTest(action: GoogleDriveFileProbe.Action) {
-        val grant = session ?: return
-        if (busy || operation?.isActive == true || !isCurrentProfile()) return
-        launchProbe(fileOperation = true) {
-            val currentGrant = if (tv) {
-                GoogleDriveAuthorizationProbe.refreshIfNeeded(context, profileId, grant)
-            } else grant
-            if (!isCurrentProfile()) return@launchProbe
-            session = currentGrant
-            // Do not automatically retry a failed write. Its remote result may be uncertain.
-            update(ProbeState.FileResult(currentGrant.test(action, tv)))
+    fun connect() {
+        if (busy || !loaded || operation?.isActive == true || !isCurrentProfile()) return
+        if (tv) {
+            launchWork(PaneState.Restoring) {
+                acceptSession(GoogleDriveAuthorizationProbe.connectTv(
+                    context, profileId,
+                    onPrompt = { update(PaneState.TvCode(it)) },
+                    onSaving = { update(PaneState.Saving) },
+                    expectedPermissionId = link?.permissionId,
+                ))
+            }
+        } else {
+            val savedAccount = link?.phoneAccount
+            if (savedAccount != null) {
+                launchWork(PaneState.Authorizing) { authorizePhone(savedAccount, interactive = true) }
+            } else {
+                try {
+                    checkPlayServices()
+                    update(PaneState.ChoosingAccount)
+                    accountPicker.launch(AccountManager.newChooseAccountIntent(
+                        null, null, arrayOf("com.google"), null, null, null, null,
+                    ))
+                } catch (e: GoogleDriveAuthorizationProbe.Failure) {
+                    update(PaneState.Failed(e.reason, e.code, e.oauthError))
+                } catch (_: Exception) {
+                    update(PaneState.Failed(R.string.gse_gms_failed))
+                }
+            }
         }
     }
 
-    fun disconnectTv() {
-        if (!tv || busy || operation?.isActive == true || !isCurrentProfile()) return
-        session = null
-        launchProbe {
-            update(ProbeState.Disconnecting)
-            GoogleDriveAuthorizationProbe.disconnectTv(context, profileId)
-            update(ProbeState.Idle)
+    fun bind(selected: GoogleDriveProfileSlots.Slot?, newLabel: String? = null) {
+        if (busy || link != null || slots == null || session == null || !isCurrentProfile()) return
+        launchWork(PaneState.CloudWorking) {
+            // Any failed creation is uncertain; refresh the list before allowing another create.
+            slots = null
+            val grant = freshSession()
+            val slot = if (newLabel != null) grant.createSlot(newLabel)
+                else grant.verifySlot(selected ?: throw GoogleDriveAuthorizationProbe.Failure(R.string.gse_slot_invalid))
+            checkCurrent()
+            val binding = GoogleDriveProfileLinkStore.Link(
+                grant.account.permissionId, grant.account.label, phoneAccount, slot, enabled = false,
+            )
+            if (!tv && binding.phoneAccount == null) {
+                throw GoogleDriveAuthorizationProbe.Failure(R.string.gse_saved_account_mismatch)
+            }
+            GoogleDriveProfileLinkStore.save(context, profileId, binding)
+            checkCurrent()
+            link = binding
+            verifiedLink = true
+            update(PaneState.Idle)
         }
     }
 
+    fun changeEnabled(enabled: Boolean) {
+        val previous = link ?: return
+        if (busy || !isCurrentProfile() || (enabled && (!verifiedLink || session == null))) return
+        launchWork(PaneState.LocalWorking) {
+            val updated = previous.copy(enabled = enabled)
+            GoogleDriveProfileLinkStore.save(context, profileId, updated)
+            checkCurrent()
+            link = updated
+            update(PaneState.Idle)
+        }
+    }
+
+    fun unlink(disconnect: Boolean) {
+        if (busy || !isCurrentProfile()) return
+        launchWork(PaneState.LocalWorking) {
+            verifiedLink = false
+            slots = null
+            if (disconnect) {
+                session = null
+                phoneAccount = null
+            }
+            GoogleDriveProfileLinkStore.forget(context, profileId)
+            checkCurrent()
+            link = null
+            loaded = true
+            if (disconnect && tv) GoogleDriveAuthorizationProbe.disconnectTv(context, profileId)
+            if (!disconnect && session != null) refreshCloud() else update(PaneState.Idle)
+        }
+    }
+
+    confirmation?.let { item ->
+        val message = when (item) {
+            is Confirmation.Create -> stringResource(R.string.gse_confirm_create, item.label, profileName)
+            is Confirmation.Bind -> stringResource(R.string.gse_confirm_bind, item.slot.label, item.slot.id.take(8), profileName)
+            Confirmation.Unlink -> stringResource(R.string.gse_confirm_unlink)
+            Confirmation.Disconnect -> stringResource(R.string.gse_confirm_disconnect)
+        }
+        AlertDialog(
+            onDismissRequest = { confirmation = null },
+            title = { Text(stringResource(R.string.gse_confirm_title)) },
+            text = { Text(message) },
+            confirmButton = {
+                Button(onClick = {
+                    confirmation = null
+                    when (item) {
+                        is Confirmation.Create -> bind(null, item.label)
+                        is Confirmation.Bind -> bind(item.slot)
+                        Confirmation.Unlink -> unlink(false)
+                        Confirmation.Disconnect -> unlink(true)
+                    }
+                }) { Text(stringResource(R.string.gse_confirm_action)) }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { confirmation = null }) { Text(stringResource(R.string.common_cancel)) }
+            },
+        )
+    }
+
+    val connected = session
+    val saved = link
     Card(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
         Column(
             Modifier.padding(if (waitingForTv) 16.dp else 20.dp),
             verticalArrangement = Arrangement.spacedBy(if (waitingForTv) 8.dp else 12.dp),
         ) {
-            Text(stringResource(if (tv) R.string.gse_tv_title else R.string.gse_title), style = MaterialTheme.typography.titleMedium)
-            // The user has already read the probe description before requesting a TV code.
-            // Give the short-lived code and QR more room, particularly on 720p televisions.
-            if (!waitingForTv && connected == null) {
-                Text(
-                    stringResource(if (tv) R.string.gse_tv_persistent_description else R.string.gse_description),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Text(
-                stringResource(R.string.gse_profile, profileName),
-                style = MaterialTheme.typography.titleSmall,
-            )
+            Text(stringResource(R.string.gse_title), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.gse_profile, profileName), style = MaterialTheme.typography.titleSmall)
 
-            if (connected != null) {
-                Text(
-                    stringResource(
-                        if (!tv) R.string.gse_verified
-                        else if (connected.restored) R.string.gse_tv_restored
-                        else R.string.gse_tv_saved,
-                    ),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(stringResource(R.string.gse_account, connected.account.label))
-                Text(
-                    stringResource(if (tv) R.string.gse_tv_no_history else R.string.gse_no_history),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            when (val current = state) {
-                ProbeState.Idle -> Unit
-                ProbeState.Working -> Text(stringResource(R.string.gse_authorizing))
-                ProbeState.Restoring -> Text(stringResource(R.string.gse_tv_restoring))
-                ProbeState.Saving -> Text(stringResource(R.string.gse_tv_saving))
-                ProbeState.Disconnecting -> Text(stringResource(R.string.gse_tv_disconnecting))
-                ProbeState.Consent -> Text(stringResource(R.string.gse_consent))
-                is ProbeState.TvCode -> TvAuthorizationInstructions(current.prompt)
-                ProbeState.Verified -> Unit
-                ProbeState.FileWorking -> Text(stringResource(R.string.gse_file_working))
-                is ProbeState.FileResult -> {
-                    val report = current.result
-                    Text(
-                        stringResource(when (report.action) {
-                            GoogleDriveFileProbe.Action.CREATE -> R.string.gse_file_created
-                            GoogleDriveFileProbe.Action.READ -> R.string.gse_file_read
-                            GoogleDriveFileProbe.Action.UPDATE -> R.string.gse_file_updated
-                        }),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    val writer = stringResource(if (report.writer == GoogleDriveFileProbe.Writer.TV)
-                        R.string.gse_writer_tv else R.string.gse_writer_phone)
-                    Text(stringResource(R.string.gse_file_revision, report.revision, writer))
-                    Text(stringResource(R.string.gse_file_marker, report.marker.take(8)))
+            if (waitingForTv) {
+                TvAuthorizationInstructions((state as PaneState.TvCode).prompt)
+            } else {
+                if (connected != null) {
+                    Text(stringResource(R.string.gse_verified), color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.gse_account, connected.account.label))
+                } else if (saved != null) {
+                    Text(stringResource(R.string.gse_saved_account, saved.accountLabel))
+                } else if (!busy) {
+                    Text(stringResource(if (tv) R.string.gse_tv_persistent_description else R.string.gse_description),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                is ProbeState.Failed -> {
-                    Text(stringResource(current.reason), color = MaterialTheme.colorScheme.error)
-                    current.code?.let {
-                        Text(
-                            stringResource(R.string.gse_error_code, it),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    current.oauthError?.let {
-                        Text(
-                            stringResource(R.string.gse_oauth_error, it),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-            }
 
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (connected == null) {
-                    Button(
-                        enabled = !busy,
-                        onClick = {
-                            if (busy || operation?.isActive == true || !isCurrentProfile()) return@Button
-                            session = null
-                            launchProbe {
-                                if (tv) {
-                                    update(ProbeState.Restoring)
-                                    val grant = GoogleDriveAuthorizationProbe.connectTv(
-                                        context = context,
-                                        profileId = profileId,
-                                        onPrompt = { update(ProbeState.TvCode(it)) },
-                                        onSaving = { update(ProbeState.Saving) },
-                                    )
-                                    acceptSession(grant)
-                                } else {
-                                    val availability = GoogleApiAvailability.getInstance()
-                                        .isGooglePlayServicesAvailable(context)
-                                    if (availability != ConnectionResult.SUCCESS) {
-                                        throw GoogleDriveAuthorizationProbe.Failure(
-                                            R.string.gse_gms_unavailable, availability,
-                                        )
-                                    }
-                                    val result = requestPhoneAuthorization(context)
-                                    if (!isCurrentProfile()) return@launchProbe
-                                    if (result.hasResolution()) {
-                                        val pending = result.pendingIntent
-                                            ?: throw GoogleDriveAuthorizationProbe.Failure(R.string.gse_response_invalid)
-                                        awaitingConsent = true
-                                        update(ProbeState.Consent)
-                                        authorizationLauncher.launch(
-                                            IntentSenderRequest.Builder(pending.intentSender).build(),
-                                        )
-                                    } else {
-                                        acceptSession(verifyPhoneResult(result))
-                                    }
+                if (saved != null) {
+                    Text(stringResource(R.string.gse_linked_slot, saved.slot.label, saved.slot.id.take(8)),
+                        style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(if (verifiedLink) R.string.gse_link_verified else R.string.gse_link_not_verified),
+                        color = if (verifiedLink) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(if (saved.enabled) R.string.gse_selected else R.string.gse_not_selected))
+                    Text(stringResource(R.string.gse_preview_only), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else if (connected != null) {
+                    Text(stringResource(R.string.gse_select_slot), style = MaterialTheme.typography.bodyMedium)
+                    val available = slots
+                    if (available != null) {
+                        if (available.isEmpty()) Text(stringResource(R.string.gse_no_slots))
+                        for (slot in available) {
+                            key(slot.id) {
+                                OutlinedButton(enabled = !busy, onClick = { confirmation = Confirmation.Bind(slot) }) {
+                                    Text(stringResource(R.string.gse_slot_option, slot.label, slot.id.take(8)))
                                 }
                             }
-                        },
-                    ) {
-                        Text(stringResource(if (tv && state is ProbeState.Failed)
-                            R.string.gse_tv_retry else R.string.gse_connect))
-                    }
-                } else {
-                    if (!tv) {
-                        Button(enabled = !busy, onClick = { runTest(GoogleDriveFileProbe.Action.CREATE) }) {
-                            Text(stringResource(R.string.gse_file_create_action))
                         }
-                    }
-                    Button(enabled = !busy, onClick = { runTest(GoogleDriveFileProbe.Action.READ) }) {
-                        Text(stringResource(R.string.gse_file_read_action))
-                    }
-                    OutlinedButton(enabled = !busy, onClick = { runTest(GoogleDriveFileProbe.Action.UPDATE) }) {
-                        Text(stringResource(R.string.gse_file_update_action))
                     }
                 }
-                if (busy && !awaitingConsent && (waitingForTv || (!tv && state is ProbeState.Working))) {
+
+                when (val current = state) {
+                    PaneState.Loading -> Text(stringResource(R.string.gse_profile_loading))
+                    PaneState.ChoosingAccount -> Text(stringResource(R.string.gse_choose_account))
+                    PaneState.Authorizing -> Text(stringResource(R.string.gse_authorizing))
+                    PaneState.Restoring -> Text(stringResource(R.string.gse_check_saved))
+                    PaneState.Saving -> Text(stringResource(R.string.gse_tv_saving))
+                    PaneState.Consent -> Text(stringResource(R.string.gse_consent))
+                    PaneState.NeedsConsent -> Text(stringResource(R.string.gse_reconnect_required))
+                    PaneState.CloudWorking -> Text(stringResource(R.string.gse_slot_working))
+                    PaneState.LocalWorking -> Text(stringResource(R.string.gse_link_working))
+                    is PaneState.Failed -> {
+                        Text(stringResource(current.reason), color = MaterialTheme.colorScheme.error)
+                        current.code?.let { Text(stringResource(R.string.gse_error_code, it),
+                            style = MaterialTheme.typography.bodySmall) }
+                        current.oauthError?.let { Text(stringResource(R.string.gse_oauth_error, it),
+                            style = MaterialTheme.typography.bodySmall) }
+                    }
+                    PaneState.Idle, is PaneState.TvCode -> Unit
+                }
+            }
+
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (connected == null) {
+                    if (!waitingForTv) {
+                        Button(enabled = !busy && loaded, onClick = { connect() }) {
+                            Text(stringResource(if (saved != null || state is PaneState.Failed)
+                                R.string.gse_reconnect else R.string.gse_connect))
+                        }
+                    }
+                } else if (saved == null) {
+                    val proposed = GoogleDriveProfileSlots.proposedLabel(profileName)
+                    Button(enabled = !busy && slots != null && GoogleDriveProfileSlots.validLabel(proposed),
+                        onClick = { confirmation = Confirmation.Create(proposed) }) {
+                        Text(stringResource(R.string.gse_create_slot))
+                    }
+                    OutlinedButton(enabled = !busy, onClick = { launchWork(PaneState.CloudWorking) { refreshCloud() } }) {
+                        Text(stringResource(R.string.gse_reload_slots))
+                    }
+                } else {
+                    Button(enabled = !busy && (saved.enabled || verifiedLink),
+                        onClick = { changeEnabled(!saved.enabled) }) {
+                        Text(stringResource(if (saved.enabled) R.string.gse_disable else R.string.gse_enable))
+                    }
+                    OutlinedButton(enabled = !busy, onClick = { launchWork(PaneState.CloudWorking) { refreshCloud() } }) {
+                        Text(stringResource(R.string.gse_verify_link))
+                    }
+                }
+
+                // A preference can always be turned off locally, even when Google is unavailable.
+                if (!busy && connected == null && saved?.enabled == true) {
+                    OutlinedButton(onClick = { changeEnabled(false) }) { Text(stringResource(R.string.gse_disable)) }
+                }
+                if (waitingForTv) {
                     OutlinedButton(onClick = {
-                        // A stale click must not cancel the transition into secure storage.
-                        if (tv && state !is ProbeState.TvCode) return@OutlinedButton
+                        if (state !is PaneState.TvCode) return@OutlinedButton
                         operation?.cancel()
                         session = null
-                        update(ProbeState.Idle)
+                        update(PaneState.Idle)
                     }) { Text(stringResource(R.string.common_cancel)) }
-                } else if (!busy && (connected != null || state is ProbeState.Failed)) {
-                    if (tv) {
-                        OutlinedButton(onClick = { disconnectTv() }) {
-                            Text(stringResource(R.string.gse_tv_disconnect))
-                        }
-                    } else {
-                        OutlinedButton(onClick = {
-                            session = null
-                            update(ProbeState.Idle)
-                        }) {
-                            Text(stringResource(if (connected != null) R.string.gse_end_session else R.string.gse_clear))
-                        }
+                }
+                if (!busy && saved != null) {
+                    OutlinedButton(onClick = { confirmation = Confirmation.Unlink }) {
+                        Text(stringResource(R.string.gse_unlink))
+                    }
+                }
+                if (!busy && (connected != null || saved != null || state is PaneState.Failed)) {
+                    OutlinedButton(onClick = { confirmation = Confirmation.Disconnect }) {
+                        Text(stringResource(R.string.gse_disconnect))
                     }
                 }
             }
@@ -444,7 +600,7 @@ private fun ProfileAuthorizationProbe(
  */
 @Composable
 private fun TvAuthorizationInstructions(prompt: GoogleDriveAuthorizationProbe.DevicePrompt) {
-    val qrSize = 184.dp
+    val qrSize = 164.dp
     val qrPadding = 12.dp
     val qrContentPx = with(LocalDensity.current) { (qrSize - qrPadding - qrPadding).roundToPx() }
     val qr = remember(prompt.verificationUrl, qrContentPx) {

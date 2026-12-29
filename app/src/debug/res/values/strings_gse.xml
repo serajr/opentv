@@ -2,9 +2,9 @@
 <resources>
     <string name="app_name">OpenTV (Debug)</string>
     <string name="gse_mode">Google Drive</string>
-    <string name="gse_intro">Optional profile-based synchronization through your own Google Drive. This build saves profile links and preferences only.</string>
+    <string name="gse_intro">Optional profile-based synchronization using your own Google Drive. Sync movie and episode history manually.</string>
     <string name="gse_title">Google Drive</string>
-    <string name="gse_description">Choose your Google account and link this local profile to a cloud profile. No watch history is transferred in this version.</string>
+    <string name="gse_description">Choose your Google account and link this local profile to a cloud profile.</string>
     <string name="gse_default_profile">Default profile</string>
     <string name="gse_profile">Local profile: %1$s</string>
     <string name="gse_connect">Connect to Google Drive</string>
@@ -87,7 +87,7 @@
     <string name="gse_link_not_verified">Saved profile link — verification pending</string>
     <string name="gse_selected">Google Drive selected for this profile</string>
     <string name="gse_not_selected">Google Drive not selected for this profile</string>
-    <string name="gse_preview_only">Preference only in this version. Watch history is not read or synchronized yet.</string>
+    <string name="gse_preview_only">Manual sync only: movie and episode progress. Existing entries are merged by last update; nothing is deleted.</string>
     <string name="gse_enable">Select Google Drive</string>
     <string name="gse_disable">Disable Google Drive</string>
     <string name="gse_unlink">Unlink profile</string>
@@ -106,4 +106,17 @@
     <string name="gse_slot_already_linked">This cloud profile is already linked to another local profile on this device. Unlink it there first.</string>
     <string name="gse_link_store_failed">The local profile link could not be verified or saved. Retry or disconnect; no unverified link will be used.</string>
     <string name="gse_profile_delete_failed">Could not remove the Google Drive association safely. The local profile was not deleted. Retry.</string>
+    <string name="gse_history_write">Write history to Drive</string>
+    <string name="gse_history_read">Read history from Drive</string>
+    <string name="gse_history_working">Synchronizing watch history…</string>
+    <string name="gse_history_empty">No history files for this cloud profile yet. Local progress is unchanged.</string>
+    <string name="gse_history_read_done">History read: %1$d file(s), %2$d position(s), %3$d applied, %4$d unmatched.</string>
+    <string name="gse_history_write_done">History written and verified: %1$d position(s), %2$d local entries skipped.</string>
+    <string name="gse_history_unchanged">History already up to date (or empty): %1$d position(s), %2$d local entries skipped.</string>
+    <string name="gse_history_invalid">Invalid or incompatible history file. Synchronization stopped.</string>
+    <string name="gse_history_too_large">History exceeds the test safety limit. Synchronization stopped; no entries were truncated.</string>
+    <string name="gse_history_duplicate">Duplicate history files found for an installation. Synchronization stopped.</string>
+    <string name="gse_history_readback_failed">Could not verify the uploaded history. Read again before retrying.</string>
+    <string name="gse_history_link_changed">The active profile or Google Drive link changed. Synchronization stopped.</string>
+    <string name="gse_history_device_failed">Could not verify the history installation identifier.</string>
 </resources>

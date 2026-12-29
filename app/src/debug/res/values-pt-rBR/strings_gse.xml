@@ -2,9 +2,9 @@
 <resources>
     <string name="app_name">OpenTV (Debug)</string>
     <string name="gse_mode">Google Drive</string>
-    <string name="gse_intro">Sincronização opcional por perfil no seu próprio Google Drive. Esta versão salva apenas os vínculos e as preferências dos perfis.</string>
+    <string name="gse_intro">Sincronização opcional por perfil no seu próprio Google Drive. Sincronize manualmente o histórico de filmes e episódios.</string>
     <string name="gse_title">Google Drive</string>
-    <string name="gse_description">Escolha sua conta Google e vincule este perfil local a um perfil na nuvem. Nesta versão, nenhum histórico é transferido.</string>
+    <string name="gse_description">Escolha sua conta Google e vincule este perfil local a um perfil na nuvem.</string>
     <string name="gse_default_profile">Perfil padrão</string>
     <string name="gse_profile">Perfil local: %1$s</string>
     <string name="gse_connect">Conectar ao Google Drive</string>
@@ -87,7 +87,7 @@
     <string name="gse_link_not_verified">Vínculo do perfil salvo — verificação pendente</string>
     <string name="gse_selected">Google Drive selecionado para este perfil</string>
     <string name="gse_not_selected">Google Drive não selecionado para este perfil</string>
-    <string name="gse_preview_only">Apenas a preferência nesta versão. O histórico ainda não é lido nem sincronizado.</string>
+    <string name="gse_preview_only">Sincronização manual de filmes e episódios. Prevalece a atualização mais recente; nada é excluído.</string>
     <string name="gse_enable">Selecionar Google Drive</string>
     <string name="gse_disable">Desativar Google Drive</string>
     <string name="gse_unlink">Desvincular perfil</string>
@@ -106,4 +106,17 @@
     <string name="gse_slot_already_linked">Este perfil na nuvem já está vinculado a outro perfil local neste dispositivo. Desvincule-o lá primeiro.</string>
     <string name="gse_link_store_failed">Não foi possível verificar ou salvar o vínculo local. Tente novamente ou desconecte. Nenhum vínculo não verificado será usado.</string>
     <string name="gse_profile_delete_failed">Não foi possível remover com segurança o vínculo com o Google Drive. O perfil local não foi excluído. Tente novamente.</string>
+    <string name="gse_history_write">Gravar histórico no Drive</string>
+    <string name="gse_history_read">Ler histórico do Drive</string>
+    <string name="gse_history_working">Sincronizando histórico de reprodução…</string>
+    <string name="gse_history_empty">Ainda não há arquivos de histórico para este perfil na nuvem. O histórico local não foi alterado.</string>
+    <string name="gse_history_read_done">Histórico lido: %1$d arquivo(s), %2$d posição(ões), %3$d aplicada(s), %4$d sem correspondência.</string>
+    <string name="gse_history_write_done">Histórico gravado e verificado: %1$d posição(ões), %2$d registro(s) local(is) ignorado(s).</string>
+    <string name="gse_history_unchanged">Histórico já atualizado (ou vazio): %1$d posição(ões), %2$d registro(s) local(is) ignorado(s).</string>
+    <string name="gse_history_invalid">Arquivo de histórico inválido ou incompatível. Sincronização interrompida.</string>
+    <string name="gse_history_too_large">O histórico excede o limite de segurança deste teste. Sincronização interrompida; nenhum registro foi truncado.</string>
+    <string name="gse_history_duplicate">Arquivos de histórico duplicados para uma instalação. Sincronização interrompida.</string>
+    <string name="gse_history_readback_failed">Não foi possível verificar o histórico enviado. Leia novamente antes de tentar gravar.</string>
+    <string name="gse_history_link_changed">O perfil ativo ou o vínculo com o Google Drive mudou. Sincronização interrompida.</string>
+    <string name="gse_history_device_failed">Não foi possível verificar o identificador da instalação para o histórico.</string>
 </resources>

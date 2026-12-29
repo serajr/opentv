@@ -77,6 +77,10 @@ internal object GoogleDriveProfileSlots {
     suspend fun verify(http: OkHttpClient, token: String, slot: Slot): Slot =
         Drive(http, token).verifySlot(slot)
 
+    /** The same full 05-T1 verification, returning the validated parent for history files. */
+    suspend fun verifiedFolder(http: OkHttpClient, token: String, slot: Slot): String =
+        Drive(http, token).verifySlotFolder(slot)
+
     private class Drive(private val http: OkHttpClient, private val token: String) {
         private suspend fun request(
             url: HttpUrl, method: String = "GET", body: RequestBody? = null,
@@ -196,6 +200,11 @@ internal object GoogleDriveProfileSlots {
         }
 
         suspend fun verifySlot(expected: Slot): Slot {
+            verifySlotFolder(expected)
+            return expected
+        }
+
+        suspend fun verifySlotFolder(expected: Slot): String {
             if (!validSlot(expected)) invalid()
             val parent = folder() ?: throw GoogleDriveAuthorizationProbe.Failure(R.string.gse_slot_missing)
             val slot = slotsIn(parent).singleOrNull { it.id == expected.id && it.fileId == expected.fileId }
@@ -205,7 +214,7 @@ internal object GoogleDriveProfileSlots {
             if (obj.length() != 4 || obj.opt("kind") != KIND || obj.opt("schema") != 1 ||
                 obj.opt("slotId") != slot.id || obj.opt("label") != slot.label ||
                 slot.label != expected.label) invalid()
-            return slot
+            return parent
         }
     }
 }

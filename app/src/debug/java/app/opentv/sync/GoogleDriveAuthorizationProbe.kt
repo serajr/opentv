@@ -28,7 +28,7 @@ import org.json.JSONObject
  * A pane-scoped session can list, create and verify explicit cloud profile descriptors.
  * The previous synthetic test helper remains available internally for regression checks.
  * On TV, only the verified refresh credential is encrypted locally per profile.
- * Access tokens remain in memory; no history is exported.
+ * Access tokens remain in memory; history is handled only by the separate, explicit manual sync.
  * The limited-input client configuration is provided via ADB into app-private no-backup storage.
  */
 internal object GoogleDriveAuthorizationProbe {
@@ -72,6 +72,11 @@ internal object GoogleDriveAuthorizationProbe {
 
         suspend fun verifySlot(slot: GoogleDriveProfileSlots.Slot): GoogleDriveProfileSlots.Slot =
             GoogleDriveProfileSlots.verify(http, accessToken, slot)
+
+        suspend fun historyFiles(
+            slot: GoogleDriveProfileSlots.Slot,
+            guard: suspend () -> Unit,
+        ): GoogleDriveHistoryFiles = GoogleDriveHistoryFiles.open(http, accessToken, slot, guard)
 
         suspend fun test(action: GoogleDriveFileProbe.Action, tv: Boolean): GoogleDriveFileProbe.Result =
             GoogleDriveFileProbe.run(

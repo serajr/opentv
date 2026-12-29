@@ -59,6 +59,7 @@ import app.opentv.core.ServiceLocator
 import app.opentv.core.isTelevisionDevice
 import app.opentv.pairing.QrCodes
 import app.opentv.sync.GoogleDriveAuthorizationProbe
+import app.opentv.sync.GoogleDriveHistorySync
 import app.opentv.sync.GoogleDriveProfileLinkStore
 import app.opentv.sync.GoogleDriveProfileSlots
 import app.opentv.ui.ChoiceChip
@@ -118,6 +119,7 @@ private sealed interface PaneState {
     data object Saving : PaneState
     data object CloudWorking : PaneState
     data object LocalWorking : PaneState
+    data object HistoryWorking : PaneState
     data object NeedsConsent : PaneState
     class TvCode(val prompt: GoogleDriveAuthorizationProbe.DevicePrompt) : PaneState
     class Failed(@StringRes val reason: Int, val code: Int? = null, val oauthError: String? = null) : PaneState
@@ -182,6 +184,7 @@ private fun ProfileAuthorizationProbe(
     var phoneAccount by remember { mutableStateOf<String?>(null) }
     var pendingPhoneAccount by remember { mutableStateOf<String?>(null) }
     var confirmation by remember { mutableStateOf<Confirmation?>(null) }
+    var historyResult by remember { mutableStateOf<GoogleDriveHistorySync.Result?>(null) }
 
     fun checkCurrent() {
         if (!isCurrentProfile()) throw CancellationException("Profile changed")
@@ -194,6 +197,7 @@ private fun ProfileAuthorizationProbe(
     fun launchWork(initial: PaneState, block: suspend () -> Unit) {
         if (operation?.isActive == true || !isCurrentProfile()) return
         update(initial)
+        historyResult = null
         operation = scope.launch {
             try {
                 checkCurrent()
@@ -424,6 +428,20 @@ private fun ProfileAuthorizationProbe(
         }
     }
 
+    fun history(action: GoogleDriveHistorySync.Action) {
+        val binding = link ?: return
+        if (busy || !binding.enabled || !verifiedLink || session == null || !isCurrentProfile()) return
+        launchWork(PaneState.HistoryWorking) {
+            val grant = freshSession()
+            val result = GoogleDriveHistorySync.run(
+                context.applicationContext, profileId, binding, grant, action,
+            )
+            checkCurrent()
+            historyResult = result
+            update(PaneState.Idle)
+        }
+    }
+
     fun unlink(disconnect: Boolean) {
         if (busy || !isCurrentProfile()) return
         launchWork(PaneState.LocalWorking) {
@@ -527,6 +545,7 @@ private fun ProfileAuthorizationProbe(
                     PaneState.NeedsConsent -> Text(stringResource(R.string.gse_reconnect_required))
                     PaneState.CloudWorking -> Text(stringResource(R.string.gse_slot_working))
                     PaneState.LocalWorking -> Text(stringResource(R.string.gse_link_working))
+                    PaneState.HistoryWorking -> Text(stringResource(R.string.gse_history_working))
                     is PaneState.Failed -> {
                         Text(stringResource(current.reason), color = MaterialTheme.colorScheme.error)
                         current.code?.let { Text(stringResource(R.string.gse_error_code, it),
@@ -535,6 +554,35 @@ private fun ProfileAuthorizationProbe(
                             style = MaterialTheme.typography.bodySmall) }
                     }
                     PaneState.Idle, is PaneState.TvCode -> Unit
+                }
+            }
+
+            // 06-T1 is deliberately manual. A successful binding alone is not a sync.
+            if (!waitingForTv && connected != null && saved?.enabled == true && verifiedLink) {
+                historyResult?.let { result ->
+                    val message = when (result.action) {
+                        GoogleDriveHistorySync.Action.READ -> if (result.files == 0) {
+                            stringResource(R.string.gse_history_empty)
+                        } else {
+                            stringResource(R.string.gse_history_read_done, result.files, result.positions,
+                                result.applied, result.skipped)
+                        }
+                        GoogleDriveHistorySync.Action.WRITE -> stringResource(
+                            if (result.changed) R.string.gse_history_write_done else R.string.gse_history_unchanged,
+                            result.positions, result.skipped,
+                        )
+                    }
+                    Text(message, color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodyMedium)
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(enabled = !busy, onClick = { history(GoogleDriveHistorySync.Action.WRITE) }) {
+                        Text(stringResource(R.string.gse_history_write))
+                    }
+                    OutlinedButton(enabled = !busy, onClick = { history(GoogleDriveHistorySync.Action.READ) }) {
+                        Text(stringResource(R.string.gse_history_read))
+                    }
                 }
             }
 

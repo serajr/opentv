@@ -188,6 +188,7 @@ class MainActivity : ComponentActivity() {
     // notification; the alarm receiver reads this to decide which.
     override fun onStart() {
         super.onStart()
+        app.opentv.sync.GoogleDriveAutoSync.foreground(this)
         ExternalPlayer.returned()
         app.opentv.reminders.ReminderAlerts.appInForeground = true
         val graph = ServiceLocator.get(this)
@@ -195,6 +196,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        app.opentv.sync.GoogleDriveAutoSync.background(this)
         app.opentv.reminders.ReminderAlerts.appInForeground = false
         super.onStop()
     }

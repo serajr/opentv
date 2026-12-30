@@ -59,7 +59,7 @@ import app.opentv.core.ServiceLocator
 import app.opentv.core.isTelevisionDevice
 import app.opentv.pairing.QrCodes
 import app.opentv.sync.GoogleDriveAuthorizationProbe
-import app.opentv.sync.GoogleDriveHistorySync
+import app.opentv.sync.GoogleDriveAutoSync
 import app.opentv.sync.GoogleDriveProfileLinkStore
 import app.opentv.sync.GoogleDriveProfileSlots
 import app.opentv.ui.ChoiceChip
@@ -119,7 +119,6 @@ private sealed interface PaneState {
     data object Saving : PaneState
     data object CloudWorking : PaneState
     data object LocalWorking : PaneState
-    data object HistoryWorking : PaneState
     data object NeedsConsent : PaneState
     class TvCode(val prompt: GoogleDriveAuthorizationProbe.DevicePrompt) : PaneState
     class Failed(@StringRes val reason: Int, val code: Int? = null, val oauthError: String? = null) : PaneState
@@ -184,7 +183,8 @@ private fun ProfileAuthorizationProbe(
     var phoneAccount by remember { mutableStateOf<String?>(null) }
     var pendingPhoneAccount by remember { mutableStateOf<String?>(null) }
     var confirmation by remember { mutableStateOf<Confirmation?>(null) }
-    var historyResult by remember { mutableStateOf<GoogleDriveHistorySync.Result?>(null) }
+    val statuses by GoogleDriveAutoSync.status.collectAsState()
+    val autoStatus = statuses[profileId]?.takeIf { it.slotId == link?.slot?.id }
 
     fun checkCurrent() {
         if (!isCurrentProfile()) throw CancellationException("Profile changed")
@@ -197,7 +197,6 @@ private fun ProfileAuthorizationProbe(
     fun launchWork(initial: PaneState, block: suspend () -> Unit) {
         if (operation?.isActive == true || !isCurrentProfile()) return
         update(initial)
-        historyResult = null
         operation = scope.launch {
             try {
                 checkCurrent()
@@ -290,6 +289,7 @@ private fun ProfileAuthorizationProbe(
                     val grant = Identity.getAuthorizationClient(context)
                         .getAuthorizationResultFromIntent(result.data)
                     acceptSession(verifyPhoneResult(grant, selected), selected)
+                    if (link?.enabled == true) GoogleDriveAutoSync.authorizationRestored(context, profileId)
                 }
             }
         }
@@ -319,6 +319,7 @@ private fun ProfileAuthorizationProbe(
             authorizationLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
         } else {
             acceptSession(verifyPhoneResult(result, selected), selected)
+            if (interactive && link?.enabled == true) GoogleDriveAutoSync.authorizationRestored(context, profileId)
         }
     }
 
@@ -372,6 +373,7 @@ private fun ProfileAuthorizationProbe(
                     onSaving = { update(PaneState.Saving) },
                     expectedPermissionId = link?.permissionId,
                 ))
+                if (link?.enabled == true) GoogleDriveAutoSync.authorizationRestored(context, profileId)
             }
         } else {
             val savedAccount = link?.phoneAccount
@@ -403,7 +405,7 @@ private fun ProfileAuthorizationProbe(
                 else grant.verifySlot(selected ?: throw GoogleDriveAuthorizationProbe.Failure(R.string.gse_slot_invalid))
             checkCurrent()
             val binding = GoogleDriveProfileLinkStore.Link(
-                grant.account.permissionId, grant.account.label, phoneAccount, slot, enabled = false,
+                grant.account.permissionId, grant.account.label, phoneAccount, slot, enabled = true,
             )
             if (!tv && binding.phoneAccount == null) {
                 throw GoogleDriveAuthorizationProbe.Failure(R.string.gse_saved_account_mismatch)
@@ -412,6 +414,7 @@ private fun ProfileAuthorizationProbe(
             checkCurrent()
             link = binding
             verifiedLink = true
+            GoogleDriveAutoSync.linkChanged(context, profileId)
             update(PaneState.Idle)
         }
     }
@@ -424,22 +427,15 @@ private fun ProfileAuthorizationProbe(
             GoogleDriveProfileLinkStore.save(context, profileId, updated)
             checkCurrent()
             link = updated
+            GoogleDriveAutoSync.linkChanged(context, profileId)
             update(PaneState.Idle)
         }
     }
 
-    fun history(action: GoogleDriveHistorySync.Action) {
+    fun syncNow() {
         val binding = link ?: return
         if (busy || !binding.enabled || !verifiedLink || session == null || !isCurrentProfile()) return
-        launchWork(PaneState.HistoryWorking) {
-            val grant = freshSession()
-            val result = GoogleDriveHistorySync.run(
-                context.applicationContext, profileId, binding, grant, action,
-            )
-            checkCurrent()
-            historyResult = result
-            update(PaneState.Idle)
-        }
+        GoogleDriveAutoSync.syncNow(context.applicationContext, profileId)
     }
 
     fun unlink(disconnect: Boolean) {
@@ -452,6 +448,7 @@ private fun ProfileAuthorizationProbe(
                 phoneAccount = null
             }
             GoogleDriveProfileLinkStore.forget(context, profileId)
+            GoogleDriveAutoSync.linkChanged(context, profileId)
             checkCurrent()
             link = null
             loaded = true
@@ -460,10 +457,16 @@ private fun ProfileAuthorizationProbe(
         }
     }
 
+    // Cloud IDs stay internal, except when two names are identical and need disambiguation.
+    fun slotLabel(slot: GoogleDriveProfileSlots.Slot): String =
+        if ((slots?.count { it.label == slot.label } ?: 0) > 1)
+            context.getString(R.string.gse_slot_option, slot.label, slot.id.take(8))
+        else slot.label
+
     confirmation?.let { item ->
         val message = when (item) {
             is Confirmation.Create -> stringResource(R.string.gse_confirm_create, item.label, profileName)
-            is Confirmation.Bind -> stringResource(R.string.gse_confirm_bind, item.slot.label, item.slot.id.take(8), profileName)
+            is Confirmation.Bind -> stringResource(R.string.gse_confirm_bind, slotLabel(item.slot), profileName)
             Confirmation.Unlink -> stringResource(R.string.gse_confirm_unlink)
             Confirmation.Disconnect -> stringResource(R.string.gse_confirm_disconnect)
         }
@@ -513,7 +516,7 @@ private fun ProfileAuthorizationProbe(
                 }
 
                 if (saved != null) {
-                    Text(stringResource(R.string.gse_linked_slot, saved.slot.label, saved.slot.id.take(8)),
+                    Text(stringResource(R.string.gse_linked_slot, saved.slot.label),
                         style = MaterialTheme.typography.titleMedium)
                     Text(stringResource(if (verifiedLink) R.string.gse_link_verified else R.string.gse_link_not_verified),
                         color = if (verifiedLink) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -528,7 +531,7 @@ private fun ProfileAuthorizationProbe(
                         for (slot in available) {
                             key(slot.id) {
                                 OutlinedButton(enabled = !busy, onClick = { confirmation = Confirmation.Bind(slot) }) {
-                                    Text(stringResource(R.string.gse_slot_option, slot.label, slot.id.take(8)))
+                                    Text(slotLabel(slot))
                                 }
                             }
                         }
@@ -545,7 +548,6 @@ private fun ProfileAuthorizationProbe(
                     PaneState.NeedsConsent -> Text(stringResource(R.string.gse_reconnect_required))
                     PaneState.CloudWorking -> Text(stringResource(R.string.gse_slot_working))
                     PaneState.LocalWorking -> Text(stringResource(R.string.gse_link_working))
-                    PaneState.HistoryWorking -> Text(stringResource(R.string.gse_history_working))
                     is PaneState.Failed -> {
                         Text(stringResource(current.reason), color = MaterialTheme.colorScheme.error)
                         current.code?.let { Text(stringResource(R.string.gse_error_code, it),
@@ -557,31 +559,45 @@ private fun ProfileAuthorizationProbe(
                 }
             }
 
-            // 07-T1 is deliberately manual. A successful binding alone is not a sync.
-            if (!waitingForTv && connected != null && saved?.enabled == true && verifiedLink) {
-                historyResult?.let { result ->
-                    val message = when (result.action) {
-                        GoogleDriveHistorySync.Action.READ -> if (result.files == 0) {
-                            stringResource(R.string.gse_history_empty)
-                        } else {
-                            stringResource(R.string.gse_history_read_done, result.files, result.positions,
-                                result.applied, result.skipped, result.seriesRequested)
-                        }
-                        GoogleDriveHistorySync.Action.WRITE -> stringResource(
-                            if (result.changed) R.string.gse_history_write_done else R.string.gse_history_unchanged,
-                            result.positions, result.skipped,
-                        )
-                    }
-                    Text(message, color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.bodyMedium)
+            // The coordinator also owns manual work, so taps cannot race automatic transfers.
+            if (!waitingForTv && saved?.enabled == true) {
+                val status = autoStatus
+                val message = when (status?.phase) {
+                    GoogleDriveAutoSync.Phase.WORKING -> R.string.gse_history_working
+                    GoogleDriveAutoSync.Phase.SUCCESS -> R.string.gse_auto_success
+                    GoogleDriveAutoSync.Phase.RETRY -> R.string.gse_auto_retry
+                    GoogleDriveAutoSync.Phase.ATTENTION -> R.string.gse_auto_attention
+                    GoogleDriveAutoSync.Phase.DEFERRED -> R.string.gse_auto_deferred
+                    else -> R.string.gse_auto_waiting
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = !busy, onClick = { history(GoogleDriveHistorySync.Action.WRITE) }) {
-                        Text(stringResource(R.string.gse_history_write))
-                    }
-                    OutlinedButton(enabled = !busy, onClick = { history(GoogleDriveHistorySync.Action.READ) }) {
-                        Text(stringResource(R.string.gse_history_read))
+                Text(stringResource(message), color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodyMedium)
+                if (status != null && status.lastSuccessMillis > 0L) {
+                    val date = java.util.Date(status.lastSuccessMillis)
+                    val day = android.text.format.DateFormat.getDateFormat(context).format(date)
+                    val time = android.text.format.DateFormat.getTimeFormat(context).format(date)
+                    Text(stringResource(R.string.gse_auto_last, day, time),
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                if (status?.phase == GoogleDriveAutoSync.Phase.ATTENTION) {
+                    status.reason?.let { Text(stringResource(it), style = MaterialTheme.typography.bodySmall) }
+                }
+                // Keep concise diagnostic counts during validation of this experimental build.
+                status?.read?.let { result ->
+                    Text(if (result.files == 0) stringResource(R.string.gse_history_empty) else
+                        stringResource(R.string.gse_history_read_done, result.files, result.positions,
+                            result.applied, result.skipped, result.seriesRequested),
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                status?.write?.let { result ->
+                    Text(stringResource(if (result.changed) R.string.gse_history_write_done
+                        else R.string.gse_history_unchanged, result.positions, result.skipped),
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                if (connected != null && verifiedLink) {
+                    Button(enabled = !busy && status?.phase != GoogleDriveAutoSync.Phase.WORKING,
+                        onClick = { syncNow() }) {
+                        Text(stringResource(R.string.gse_auto_now))
                     }
                 }
             }
@@ -609,8 +625,10 @@ private fun ProfileAuthorizationProbe(
                         onClick = { changeEnabled(!saved.enabled) }) {
                         Text(stringResource(if (saved.enabled) R.string.gse_disable else R.string.gse_enable))
                     }
-                    OutlinedButton(enabled = !busy, onClick = { launchWork(PaneState.CloudWorking) { refreshCloud() } }) {
-                        Text(stringResource(R.string.gse_verify_link))
+                    if (!verifiedLink) {
+                        OutlinedButton(enabled = !busy, onClick = { launchWork(PaneState.CloudWorking) { refreshCloud() } }) {
+                            Text(stringResource(R.string.gse_verify_link))
+                        }
                     }
                 }
 
@@ -625,6 +643,10 @@ private fun ProfileAuthorizationProbe(
                         session = null
                         update(PaneState.Idle)
                     }) { Text(stringResource(R.string.common_cancel)) }
+                }
+                if (!busy && saved?.enabled == true && autoStatus?.phase == GoogleDriveAutoSync.Phase.ATTENTION &&
+                    connected != null) {
+                    OutlinedButton(onClick = { connect() }) { Text(stringResource(R.string.gse_reconnect)) }
                 }
                 if (!busy && saved != null) {
                     OutlinedButton(onClick = { confirmation = Confirmation.Unlink }) {

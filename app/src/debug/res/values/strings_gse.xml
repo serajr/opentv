@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">OpenTV (Debug)</string>
     <string name="gse_mode">Google Drive</string>
-    <string name="gse_intro">Optional profile-based synchronization using your own Google Drive. Sync movie and episode history manually.</string>
+    <string name="gse_intro">Optional profile-based synchronization using your own Google Drive. Keep movie and episode progress in sync automatically.</string>
     <string name="gse_title">Google Drive</string>
     <string name="gse_description">Choose your Google account and link this local profile to a cloud profile.</string>
     <string name="gse_default_profile">Default profile</string>
@@ -82,20 +82,20 @@
     <string name="gse_create_slot">Create cloud profile</string>
     <string name="gse_reload_slots">Refresh profiles</string>
     <string name="gse_verify_link">Check link</string>
-    <string name="gse_linked_slot">Cloud profile: %1$s (%2$s)</string>
+    <string name="gse_linked_slot">Cloud profile: %1$s</string>
     <string name="gse_link_verified">Profile link verified</string>
     <string name="gse_link_not_verified">Saved profile link — verification pending</string>
-    <string name="gse_selected">Google Drive selected for this profile</string>
-    <string name="gse_not_selected">Google Drive not selected for this profile</string>
-    <string name="gse_preview_only">Manual sync only: movie and episode progress. Existing entries are merged by last update; nothing is deleted.</string>
-    <string name="gse_enable">Select Google Drive</string>
-    <string name="gse_disable">Disable Google Drive</string>
+    <string name="gse_selected">Automatic synchronization active</string>
+    <string name="gse_not_selected">Google Drive synchronization disabled for this profile</string>
+    <string name="gse_preview_only">Movies and episodes: the most recent update wins. History removals are not synchronized yet.</string>
+    <string name="gse_enable">Enable Google Drive sync</string>
+    <string name="gse_disable">Disable synchronization</string>
     <string name="gse_unlink">Unlink profile</string>
     <string name="gse_disconnect">Disconnect on this device</string>
     <string name="gse_confirm_title">Confirm</string>
     <string name="gse_confirm_action">Confirm</string>
-    <string name="gse_confirm_create">Create the cloud profile “%1$s” in your Google Drive and link it to the local profile “%2$s”? Only this label and a random identifier will be written.</string>
-    <string name="gse_confirm_bind">Link cloud profile “%1$s” (%2$s) to local profile “%3$s”? No watch history will be transferred in this version.</string>
+    <string name="gse_confirm_create">Create the profile “%1$s” in your Google Drive, link it to local profile “%2$s” and enable automatic history synchronization?</string>
+    <string name="gse_confirm_bind">Link cloud profile “%1$s” to local profile “%2$s” and enable automatic history synchronization?</string>
     <string name="gse_confirm_unlink">Remove this local profile link and disable its Google Drive preference? The cloud profile and account authorization will be kept.</string>
     <string name="gse_confirm_disconnect">Remove this local profile link and locally saved authorization? Cloud files and authorizations on other devices will not be deleted. On Android phones the Google Play Services grant is not revoked.</string>
     <string name="gse_slot_working">Checking cloud profiles…</string>
@@ -119,4 +119,13 @@
     <string name="gse_history_readback_failed">Could not verify the uploaded history. Read again before retrying.</string>
     <string name="gse_history_link_changed">The active profile or Google Drive link changed. Synchronization stopped.</string>
     <string name="gse_history_device_failed">Could not verify the history installation identifier.</string>
+    <string name="gse_auto_now">Sync now</string>
+    <string name="gse_auto_success">History up to date</string>
+    <string name="gse_auto_retry">Synchronization pending. Will retry when possible.</string>
+    <string name="gse_auto_attention">Synchronization needs attention.</string>
+    <string name="gse_auto_deferred">Download pending until playback ends.</string>
+    <string name="gse_auto_waiting">Waiting for synchronization</string>
+    <string name="gse_auto_last">Last successful synchronization: %1$s %2$s</string>
+    <string name="gse_auto_reconnect">Google authorization is needed. Connect again in these settings; no consent window was opened automatically.</string>
+    <string name="gse_auto_pending_failed">Could not verify the local pending upload. Your local playback history is retained. Try Sync now.</string>
 </resources>

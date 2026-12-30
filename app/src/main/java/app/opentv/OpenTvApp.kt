@@ -103,6 +103,7 @@ class OpenTvApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         val graph = ServiceLocator.get(this)
+        app.opentv.sync.GoogleDriveAutoSync.startup(this)
         SyncWorker.schedule(this)
         runCatching { app.opentv.data.work.OptimiseWorker.syncNightly(this) }
 
@@ -129,7 +130,10 @@ class OpenTvApp : Application(), SingletonImageLoader.Factory {
         // in this same process is claimed by the service first, so it is never mistaken for one.
         appScope.launch { runCatching { graph.recordingEngine.reconcileOrphans() } }
         appScope.launch { runCatching { graph.mediaServers.closeLeftOpen() } }
-        whenNetworkChanges { graph.mediaServers.networkChanged() }
+        whenNetworkChanges {
+            app.opentv.sync.GoogleDriveAutoSync.networkAvailable(this@OpenTvApp)
+            graph.mediaServers.networkChanged()
+        }
 
         // Re-arm scheduled recordings on every launch, for the same reason as the reminders below:
         // a force-stop or app update drops their exact alarms and only a reboot is covered by the

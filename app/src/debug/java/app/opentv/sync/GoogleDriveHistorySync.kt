@@ -16,6 +16,7 @@ import app.opentv.data.model.SourceKind
 import java.io.File
 import java.io.FileNotFoundException
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The manual history-only path; deliberately does not call SyncEngine.gather/apply,
@@ -38,11 +40,15 @@ internal object GoogleDriveHistorySync {
         val skipped: Int = 0,
         val files: Int = 0,
         val changed: Boolean = false,
+        val seriesRequested: Int = 0,
     )
 
     // Serializes history operations across pane/activity instances in this process.
     private val mutex = Mutex()
     private const val CHUNK = 250
+    // A large remote history must not trigger an unbounded catalogue download.
+    private const val MAX_SERIES_REQUESTS = 8
+    private const val SERIES_TIMEOUT_MS = 20_000L
 
     suspend fun run(
         context: Context,
@@ -81,8 +87,9 @@ internal object GoogleDriveHistorySync {
                     val remote = cloud.readAll()
                     check()
                     val result = apply(graph, profileId, remote.entries) { check() }
-                    Result(action, remote.entries.size, applied = result.first,
-                        skipped = result.second, files = remote.files)
+                    Result(action, remote.entries.size, applied = result.applied,
+                        skipped = result.skipped, files = remote.files,
+                        seriesRequested = result.seriesRequested)
                 }
             }
         }
@@ -145,16 +152,20 @@ internal object GoogleDriveHistorySync {
         return LocalPosition(parts[0], id, row)
     }
 
-    private suspend fun mediaServers(graph: ServiceLocator.Graph): List<Source> =
-        graph.sourceRepository.observeAll().first()
-            .filter { it.kind.isMediaServer || it.kind == SourceKind.STALKER }
+    private fun mediaServers(sources: List<Source>): List<Source> =
+        sources.filter { it.kind.isMediaServer || it.kind == SourceKind.STALKER }
 
-    private fun entry(kind: String, key: String, row: PlaybackPosition) =
-        GoogleDriveHistoryData.Entry(kind, key, row.positionMillis, row.durationMillis, row.updatedAtMillis)
+    private fun entry(kind: String, key: String, row: PlaybackPosition, seriesKey: String? = null) =
+        GoogleDriveHistoryData.Entry(kind, key, row.positionMillis, row.durationMillis,
+            row.updatedAtMillis, seriesKey)
 
     /** Only the linked local profile, only native movie:/ep: rows. Batched catalogue lookups. */
     private suspend fun collect(graph: ServiceLocator.Graph, profileId: Long): LocalHistory {
-        val servers = mediaServers(graph)
+        val sources = graph.sourceRepository.observeAll().first()
+        val servers = mediaServers(sources)
+        val providers = sources.mapNotNull { source ->
+            GoogleDriveSeriesLocator.providerKey(source)?.let { source.id to it }
+        }.toMap()
         val rows = graph.playbackPositions.forProfile(profileId)
         val candidates = rows.mapNotNull(::localPosition)
         val merged = LinkedHashMap<GoogleDriveHistoryData.Key, GoogleDriveHistoryData.Entry>()
@@ -163,11 +174,17 @@ internal object GoogleDriveHistorySync {
             for (batch in candidates.filter { it.kind == kind }.chunked(CHUNK)) {
                 currentCoroutineContext().ensureActive()
                 val ids = batch.map { it.id }.distinct()
-                val addresses = if (kind == "movie") graph.database.movies().byIds(ids).associate { it.id to it.streamUrl }
-                    else graph.database.episodes().byIds(ids).associate { it.id to it.streamUrl }
+                val episodes = if (kind == "ep") graph.database.episodes().byIds(ids).associateBy { it.id }
+                    else emptyMap()
+                val movies = if (kind == "movie") graph.database.movies().byIds(ids).associate { it.id to it.streamUrl }
+                    else emptyMap()
                 for (item in batch) {
-                    val url = addresses[item.id]
-                    val portable = url?.let { entry(kind, SyncKeys.key(it, servers), item.row) }
+                    val episode = episodes[item.id]
+                    val url = if (kind == "ep") episode?.streamUrl else movies[item.id]
+                    val hint = episode?.let { ep -> providers[ep.sourceId]?.let { provider ->
+                        GoogleDriveSeriesLocator.seriesKey(provider, ep.seriesId)
+                    } }
+                    val portable = url?.let { entry(kind, SyncKeys.key(it, servers), item.row, hint) }
                     if (portable == null || !GoogleDriveHistoryData.validEntry(portable)) skipped++
                     else GoogleDriveHistoryData.mergeInto(merged, listOf(portable), GoogleDriveHistoryData.MAX_ENTRIES)
                 }
@@ -195,6 +212,79 @@ internal object GoogleDriveHistorySync {
         }
 
         fun id(key: GoogleDriveHistoryData.Key): Long? = ids[key]
+        fun unresolved(key: GoogleDriveHistoryData.Key): Boolean = key !in ids && key !in ambiguous
+    }
+
+    private data class ApplyResult(val applied: Int, val skipped: Int, val seriesRequested: Int)
+
+    private suspend fun resolve(
+        graph: ServiceLocator.Graph,
+        kind: String,
+        servers: List<Source>,
+        needed: Set<GoogleDriveHistoryData.Key>,
+    ): Matches {
+        val matches = Matches()
+        if (needed.isEmpty()) return matches
+        val addresses = if (kind == "movie") graph.database.movies().addresses()
+            else graph.database.episodes().addresses()
+        for (address in addresses) {
+            currentCoroutineContext().ensureActive()
+            val key = GoogleDriveHistoryData.Key(kind, SyncKeys.key(address.streamUrl, servers))
+            if (key in needed) matches.add(key, address.id)
+        }
+        return matches
+    }
+
+    /**
+     * Find only missing episodes' parent shows using local provider/series identities.
+     * Reuse the same on-demand load as OpenTvViewModels.loadEpisodes. No UI interaction,
+     * no remote URL, no full catalogue refresh, no transaction held across network IO.
+     */
+    private suspend fun hydrate(
+        graph: ServiceLocator.Graph,
+        requested: List<String>,
+        sources: List<Source>,
+        guard: suspend () -> Unit,
+    ): Int {
+        if (requested.isEmpty()) return 0
+        val index = GoogleDriveSeriesLocator.Index(requested.toHashSet())
+        for (source in sources.filter(GoogleDriveSeriesLocator::eligible)) {
+            guard()
+            val provider = GoogleDriveSeriesLocator.providerKey(source) ?: continue
+            // Narrow existing DAO projection: id and provider series id only.
+            for (row in graph.database.series().storedIds(source.id)) {
+                currentCoroutineContext().ensureActive()
+                val hint = GoogleDriveSeriesLocator.seriesKey(provider, row.itemId) ?: continue
+                index.add(hint, GoogleDriveSeriesLocator.Target(source.id, row.itemId))
+            }
+        }
+        var attempts = 0
+        for (hint in requested) {
+            if (attempts >= MAX_SERIES_REQUESTS) break
+            guard()
+            val target = index.get(hint) ?: continue
+            val source = graph.sourceRepository.byId(target.sourceId) ?: continue
+            if (!GoogleDriveSeriesLocator.eligible(source)) continue
+            val provider = GoogleDriveSeriesLocator.providerKey(source) ?: continue
+            if (GoogleDriveSeriesLocator.seriesKey(provider, target.seriesId) != hint) continue
+            if (graph.database.series().byProviderId(source.id, target.seriesId) == null) continue
+            guard()
+            attempts++
+            try {
+                // Native repository may use cached episodes or retrieve them from the provider.
+                // Timeout is cooperative; provider/network timeout still governs blocking IO.
+                withTimeoutOrNull(SERIES_TIMEOUT_MS) {
+                    graph.catalogRepository.ensureEpisodes(source, target.seriesId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Offline/failed provider is not a Drive failure. Keep entry in cloud,
+                // apply the other resolved entries, and leave it unmatched for next read.
+            }
+            guard()
+        }
+        return attempts
     }
 
     private suspend fun apply(
@@ -202,24 +292,24 @@ internal object GoogleDriveHistorySync {
         profileId: Long,
         entries: List<GoogleDriveHistoryData.Entry>,
         guard: suspend () -> Unit,
-    ): Pair<Int, Int> {
-        if (entries.isEmpty()) return 0 to 0
-        val servers = mediaServers(graph)
-        val matches = Matches()
-        val needed = entries.mapTo(HashSet()) { it.identity }
-        // Read only the id/url projections from the needed catalogue tables, not complete records.
-        // Hash outside the write transaction; only matching remote keys are retained.
-        for (kind in listOf("movie", "ep")) {
-            if (entries.none { it.kind == kind }) continue
-            val addresses = if (kind == "movie") graph.database.movies().addresses()
-                else graph.database.episodes().addresses()
-            for (address in addresses) {
-                currentCoroutineContext().ensureActive()
-                val key = GoogleDriveHistoryData.Key(kind, SyncKeys.key(address.streamUrl, servers))
-                if (key in needed) matches.add(key, address.id)
-            }
+    ): ApplyResult {
+        if (entries.isEmpty()) return ApplyResult(0, 0, 0)
+        val sources = graph.sourceRepository.observeAll().first()
+        val servers = mediaServers(sources)
+        val movieKeys = entries.asSequence().filter { it.kind == "movie" }.map { it.identity }.toSet()
+        val episodeKeys = entries.asSequence().filter { it.kind == "ep" }.map { it.identity }.toSet()
+        val movies = resolve(graph, "movie", servers, movieKeys)
+        var episodes = resolve(graph, "ep", servers, episodeKeys)
+        guard()
+        val requested = GoogleDriveSeriesLocator.requested(entries, episodes::unresolved)
+        val attempts = hydrate(graph, requested, sources, guard)
+        // Even after loading a matching show, never infer an episode from its number/title.
+        // Re-index exact native stream keys, including ambiguity across all catalogue rows.
+        if (attempts > 0) episodes = resolve(graph, "ep", servers, episodeKeys)
+        val candidates = entries.mapNotNull { remote ->
+            val matches = if (remote.kind == "movie") movies else episodes
+            matches.id(remote.identity)?.let { remote to it }
         }
-        val candidates = entries.mapNotNull { remote -> matches.id(remote.identity)?.let { remote to it } }
         guard()
 
         // All remote files have been validated before any local mutation. Recheck each target row
@@ -261,7 +351,7 @@ internal object GoogleDriveHistorySync {
                 }
             }
             guard()
-            applied to skipped
+            ApplyResult(applied, skipped, attempts)
         }
     }
 }

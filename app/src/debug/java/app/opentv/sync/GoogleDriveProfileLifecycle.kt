@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 internal suspend fun prepareGoogleDriveProfileDeletion(context: Context, profileId: Long): Boolean {
     return try {
         GoogleDriveProfileLinkStore.forget(context, profileId, retire = true)
+        GoogleDriveAutoSync.linkChanged(context, profileId)
         if (context.isTelevisionDevice()) GoogleDriveAuthorizationProbe.disconnectTv(context, profileId)
         true
     } catch (e: CancellationException) {

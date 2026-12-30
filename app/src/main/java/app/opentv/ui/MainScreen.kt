@@ -259,6 +259,15 @@ fun MainScreen(
         if (tab !in visibleTabs) tab = visibleTabs.first()
     }
 
+    // Only actual selections on the visible home destination request history refreshes.
+    // D-pad focus, live TV, radio and library navigation do not trigger Drive access.
+    LaunchedEffect(isCurrentDestination, tab, visibleTabs) {
+        if (isCurrentDestination && tab in visibleTabs &&
+            (tab == Tab.MY_VIEW || tab == Tab.MOVIES || tab == Tab.SHOWS)) {
+            app.opentv.sync.GoogleDriveAutoSync.tab(context.applicationContext)
+        }
+    }
+
     // Back from a non-home tab returns to the home tab rather than dropping out of the app.
     BackHandler(enabled = isCurrentDestination && tab != homeTab) { tab = homeTab }
 

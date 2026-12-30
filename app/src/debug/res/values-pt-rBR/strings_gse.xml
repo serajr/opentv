@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">OpenTV (Debug)</string>
     <string name="gse_mode">Google Drive</string>
-    <string name="gse_intro">Sincronização opcional por perfil no seu próprio Google Drive. Sincronize manualmente o histórico de filmes e episódios.</string>
+    <string name="gse_intro">Sincronização opcional por perfil no seu próprio Google Drive. Mantenha o progresso de filmes e episódios sincronizado automaticamente.</string>
     <string name="gse_title">Google Drive</string>
     <string name="gse_description">Escolha sua conta Google e vincule este perfil local a um perfil na nuvem.</string>
     <string name="gse_default_profile">Perfil padrão</string>
@@ -82,20 +82,20 @@
     <string name="gse_create_slot">Criar perfil na nuvem</string>
     <string name="gse_reload_slots">Atualizar perfis</string>
     <string name="gse_verify_link">Verificar vínculo</string>
-    <string name="gse_linked_slot">Perfil na nuvem: %1$s (%2$s)</string>
+    <string name="gse_linked_slot">Perfil na nuvem: %1$s</string>
     <string name="gse_link_verified">Vínculo do perfil verificado</string>
     <string name="gse_link_not_verified">Vínculo do perfil salvo — verificação pendente</string>
-    <string name="gse_selected">Google Drive selecionado para este perfil</string>
-    <string name="gse_not_selected">Google Drive não selecionado para este perfil</string>
-    <string name="gse_preview_only">Sincronização manual de filmes e episódios. Prevalece a atualização mais recente; nada é excluído.</string>
-    <string name="gse_enable">Selecionar Google Drive</string>
-    <string name="gse_disable">Desativar Google Drive</string>
+    <string name="gse_selected">Sincronização automática ativa</string>
+    <string name="gse_not_selected">Sincronização com Google Drive desativada neste perfil</string>
+    <string name="gse_preview_only">Filmes e episódios: prevalece a atualização mais recente. Remoções do histórico ainda não são sincronizadas.</string>
+    <string name="gse_enable">Ativar sincronização com Google Drive</string>
+    <string name="gse_disable">Desativar sincronização</string>
     <string name="gse_unlink">Desvincular perfil</string>
     <string name="gse_disconnect">Desconectar neste dispositivo</string>
     <string name="gse_confirm_title">Confirmar</string>
     <string name="gse_confirm_action">Confirmar</string>
-    <string name="gse_confirm_create">Criar o perfil “%1$s” no seu Google Drive e vinculá-lo ao perfil local “%2$s”? Apenas esse nome e um identificador aleatório serão gravados.</string>
-    <string name="gse_confirm_bind">Vincular o perfil na nuvem “%1$s” (%2$s) ao perfil local “%3$s”? Nenhum histórico será transferido nesta versão.</string>
+    <string name="gse_confirm_create">Criar o perfil “%1$s” no seu Google Drive, vinculá-lo ao perfil local “%2$s” e ativar a sincronização automática do histórico?</string>
+    <string name="gse_confirm_bind">Vincular o perfil na nuvem “%1$s” ao perfil local “%2$s” e ativar a sincronização automática do histórico?</string>
     <string name="gse_confirm_unlink">Remover o vínculo deste perfil local e desativar sua preferência pelo Google Drive? O perfil na nuvem e a autorização da conta serão mantidos.</string>
     <string name="gse_confirm_disconnect">Remover o vínculo deste perfil local e a autorização salva localmente? Os arquivos na nuvem e as autorizações nos outros dispositivos não serão excluídos. No celular Android, a permissão do Google Play Services não é revogada.</string>
     <string name="gse_slot_working">Verificando perfis na nuvem…</string>
@@ -119,4 +119,13 @@
     <string name="gse_history_readback_failed">Não foi possível verificar o histórico enviado. Leia novamente antes de tentar gravar.</string>
     <string name="gse_history_link_changed">O perfil ativo ou o vínculo com o Google Drive mudou. Sincronização interrompida.</string>
     <string name="gse_history_device_failed">Não foi possível verificar o identificador da instalação para o histórico.</string>
+    <string name="gse_auto_now">Sincronizar agora</string>
+    <string name="gse_auto_success">Histórico atualizado</string>
+    <string name="gse_auto_retry">Sincronização pendente. Nova tentativa quando possível.</string>
+    <string name="gse_auto_attention">A sincronização requer atenção.</string>
+    <string name="gse_auto_deferred">Leitura pendente até sair da reprodução.</string>
+    <string name="gse_auto_waiting">Aguardando sincronização</string>
+    <string name="gse_auto_last">Última sincronização bem-sucedida: %1$s %2$s</string>
+    <string name="gse_auto_reconnect">É necessário autorizar o Google novamente. Reconecte nestas configurações; nenhuma tela de consentimento foi aberta automaticamente.</string>
+    <string name="gse_auto_pending_failed">Não foi possível verificar a gravação pendente local. Seu histórico local foi mantido. Tente Sincronizar agora.</string>
 </resources>

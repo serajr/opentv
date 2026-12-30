@@ -144,9 +144,13 @@ import app.opentv.ui.player.TuningPage
 import app.opentv.ui.player.TuningSheet
 import java.util.Locale
 import app.opentv.ui.formatDuration
+import androidx.room.withTransaction
+import app.opentv.data.model.PlaybackPosition
+import app.opentv.sync.GoogleDriveAutoSync
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -177,9 +181,13 @@ fun VodPlayerScreen(
     app.opentv.ui.HideSystemBars()
 
     val context = LocalContext.current
+    val appContext = context.applicationContext
     val view = LocalView.current
     val graph = remember { ServiceLocator.get(context) }
     val settings = remember { graph.settings }
+    // This player owns the profile it opened with; a late save must not move to another profile.
+    val playbackProfileId = remember(mediaKey) { settings.activeProfileId.value }
+    val syncToken = remember(mediaKey) { Any() }
     val scope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
     // A recording that's still being written plays through the tail-following source. It behaves a
     // little differently in the transport: the "length" is how much has been recorded so far, which
@@ -429,32 +437,51 @@ fun VodPlayerScreen(
      * Stopping the player resets its position to zero, so anything that wants to remember
      * where the film was has to read the position *before* the stop and hand it over.
      */
-    suspend fun savePositionAt(positionMillis: Long, durationMillis: Long) {
-        val dur = durationMillis.takeIf { it > 0 && !isChannel } ?: return
-        if (positionMillis > 5_000) {
-            graph.playbackPositions.upsert(
-                app.opentv.data.model.PlaybackPosition(
-                    profileId = settings.activeProfileId.value,
-                    mediaKey = mediaKey,
-                    positionMillis = reached(positionMillis, dur),
-                    durationMillis = dur,
-                    updatedAtMillis = System.currentTimeMillis(),
-                ),
-            )
-        }
+    fun capturePosition(positionMillis: Long, durationMillis: Long): PlaybackPosition? {
+        val dur = durationMillis.takeIf { it > 0 && !isChannel } ?: return null
+        if (positionMillis <= 5_000) return null
+        return PlaybackPosition(
+            profileId = playbackProfileId,
+            mediaKey = mediaKey,
+            positionMillis = reached(positionMillis, dur),
+            durationMillis = dur,
+            updatedAtMillis = System.currentTimeMillis(),
+        )
     }
 
-    suspend fun savePosition() {
+    // Periodic and terminal writes can overlap: compare the captured event, not the time its
+    // coroutine happened to finish. A terminal upload is requested only after Room commits it.
+    suspend fun saveCaptured(position: PlaybackPosition?, publish: Boolean) {
+        if (position == null) return
+        suspend fun commit() {
+            val stored = graph.database.withTransaction {
+                if (graph.profiles.all().none { it.id == position.profileId }) return@withTransaction false
+                val previous = graph.playbackPositions.get(position.profileId, position.mediaKey)
+                if (previous != null && previous.updatedAtMillis > position.updatedAtMillis) {
+                    return@withTransaction false
+                }
+                graph.playbackPositions.upsert(position)
+                true
+            }
+            if (stored && publish) GoogleDriveAutoSync.positionCommitted(
+                appContext, position.profileId, position.mediaKey)
+        }
+        // A terminal event must finish its local commit and journal even if its
+        // composable is immediately disposed. This section does not wait for Drive.
+        if (publish) withContext(NonCancellable) { commit() } else commit()
+    }
+
+    suspend fun savePosition(publish: Boolean = false) {
         val player = controller.player
-        savePositionAt(player.currentPosition, player.duration)
+        saveCaptured(capturePosition(player.currentPosition, player.duration), publish)
     }
 
     // For a media server or Trakt, which keep track of what is watched as well.
-    val viewing = remember(mediaKey) { graph.watchReporter.viewing(mediaKey, settings.activeProfileId.value) }
+    val viewing = remember(mediaKey) { graph.watchReporter.viewing(mediaKey, playbackProfileId) }
 
     LaunchedEffect(state, nextEpisode, nextEpisodeDismissed, paused) {
         if (state is PlayerController.State.Ended) {
-            savePosition()
+            savePosition(publish = true)
             viewing.stop(controller.player.currentPosition, controller.player.duration)
             if (nextEpisode != null && !nextEpisodeDismissed && !paused) {
                 playNextEpisode()
@@ -471,11 +498,16 @@ fun VodPlayerScreen(
     val isTelevision = appMode == AppSettings.AppMode.TV
     app.opentv.core.KeepScreenAwake()
     DisposableEffect(Unit) {
+        GoogleDriveAutoSync.vodEntered(appContext, syncToken)
         onDispose {
             // Read first, and saved by something that outlives this screen.
             val position = controller.player.currentPosition
             val duration = controller.player.duration
-            graph.scope.launch { savePositionAt(position, duration) }
+            val captured = if (started) capturePosition(position, duration) else null
+            graph.scope.launch {
+                try { saveCaptured(captured, publish = true) }
+                finally { GoogleDriveAutoSync.vodExited(appContext, syncToken) }
+            }
             when (graph.castManager.state.value) {
                 // It hasn't stopped but plays on, on the television: see castTo.
                 is app.opentv.cast.CastState.Connecting, is app.opentv.cast.CastState.Casting -> Unit
@@ -531,12 +563,12 @@ fun VodPlayerScreen(
         val duration = player.duration
         castAtMs = at
         showResume = false
-        scope.launch { savePositionAt(at, duration) }
+        val captured = capturePosition(at, duration)
+        graph.scope.launch { saveCaptured(captured, publish = true) }
         controller.stop()
         val watched = viewing
         val plan = skip.plan
-        val positions = graph.playbackPositions
-        val profile = settings.activeProfileId.value
+        val profile = playbackProfileId
         val key = mediaKey
         castManager.cast(
             device,
@@ -552,14 +584,15 @@ fun VodPlayerScreen(
                     val reached = plan.reached(positionMillis)
                     withContext(Dispatchers.Main) { watched.stop(reached, durationMillis) }
                     if (positionMillis > 5_000 && durationMillis > 0) {
-                        positions.upsert(
-                            app.opentv.data.model.PlaybackPosition(
+                        saveCaptured(
+                            PlaybackPosition(
                                 profileId = profile,
                                 mediaKey = key,
                                 positionMillis = reached,
                                 durationMillis = durationMillis,
                                 updatedAtMillis = System.currentTimeMillis(),
                             ),
+                            publish = true,
                         )
                     }
                 },
@@ -574,7 +607,7 @@ fun VodPlayerScreen(
             ?: graph.addons.served(mediaKey, streamUrl)
             ?: graph.catalogRepository.served(streamUrl)
         added.restore()
-        val saved = graph.playbackPositions.get(settings.activeProfileId.value, mediaKey)
+        val saved = graph.playbackPositions.get(playbackProfileId, mediaKey)
             ?.takeIf { !it.isFinished }?.positionMillis ?: 0L
         if (!growingRec && saved > RESUME_MIN_MILLIS) {
             resumeMs = saved
@@ -600,7 +633,18 @@ fun VodPlayerScreen(
         if (!started) return@LaunchedEffect
         while (isActive) {
             delay(15_000)
-            savePosition()
+            if (controller.player.isPlaying || (!mediaKey.startsWith("movie:") && !mediaKey.startsWith("ep:"))) {
+                savePosition()
+            }
+        }
+    }
+
+    // A sustained intentional pause is a terminal-enough event for other devices to resume.
+    // Momentary pauses, seeks, buffering and the 15-second checkpoints do not upload.
+    LaunchedEffect(started, paused) {
+        if (started && paused) {
+            delay(5_000)
+            savePosition(publish = true)
         }
     }
 
@@ -621,18 +665,20 @@ fun VodPlayerScreen(
     DisposableEffect(lifecycleOwner, isTelevision) {
         val observer = LifecycleEventObserver { _, event ->
             when {
-                !isTelevision -> Unit
                 // With the "resume?" question still open there is nothing to stop.
                 event == Lifecycle.Event.ON_STOP && started -> {
                     // Read where the film was before the stop — stopping resets the
                     // position to zero, so the save has to come first.
                     val position = controller.player.currentPosition
                     val duration = controller.player.duration
-                    stoppedAtMs = position
-                    scope.launch { savePositionAt(position, duration) }
-                    viewing.stop(reached(position, duration), duration)
-                    controller.stop()
-                    stoppedWithTheScreen = true
+                    val captured = capturePosition(position, duration)
+                    graph.scope.launch { saveCaptured(captured, publish = true) }
+                    if (isTelevision) {
+                        stoppedAtMs = position
+                        viewing.stop(reached(position, duration), duration)
+                        controller.stop()
+                        stoppedWithTheScreen = true
+                    }
                 }
                 event == Lifecycle.Event.ON_START && stoppedWithTheScreen -> {
                     stoppedWithTheScreen = false

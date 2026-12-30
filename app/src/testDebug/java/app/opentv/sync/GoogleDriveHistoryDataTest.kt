@@ -63,12 +63,49 @@ class GoogleDriveHistoryDataTest {
         val wire = GoogleDriveHistoryData.encode(GoogleDriveHistoryData.snapshot(slot, device, listOf(film)))
         rejected(R.string.gse_history_invalid) { GoogleDriveHistoryData.decode(wire, peer, device) }
         rejected(R.string.gse_history_invalid) { GoogleDriveHistoryData.decode(wire, slot, peer) }
-        rejected(R.string.gse_history_invalid) { GoogleDriveHistoryData.decode(wire.replace("\"schema\":1", "\"schema\":2"), slot, device) }
+        rejected(R.string.gse_history_invalid) { GoogleDriveHistoryData.decode(wire.replace("\"schema\":2", "\"schema\":99"), slot, device) }
         rejected(R.string.gse_history_invalid) { GoogleDriveHistoryData.decode(wire.replaceFirst("{", "{\"url\":\"https://example.invalid\","), slot, device) }
         rejected(R.string.gse_history_invalid) { GoogleDriveHistoryData.decode(wire.replace("50000", "150000"), slot, device) }
         rejected(R.string.gse_history_invalid) {
             GoogleDriveHistoryData.encode(GoogleDriveHistoryData.snapshot(slot, device, listOf(film, film)))
         }
+    }
+
+    @Test fun legacyHistoryIsReadableWithoutHintAndNewHistoryRoundTrips() {
+        val legacy = """{"kind":"opentv-gse-history","schema":1,"slotId":"$slot","deviceId":"$device","positions":[{"kind":"ep","key":"${film.key}","positionMillis":50000,"durationMillis":100000,"updatedAtMillis":$timestamp}]}"""
+        val old = GoogleDriveHistoryData.decode(legacy, slot, device)
+        assertEquals(1, old.schema)
+        assertNull(old.positions.single().seriesKey)
+        val enriched = old.positions.single().copy(seriesKey = "b".repeat(32))
+        val snapshot = GoogleDriveHistoryData.snapshot(slot, device, listOf(enriched))
+        val wire = GoogleDriveHistoryData.encode(snapshot)
+        assertEquals(2, snapshot.schema)
+        assertEquals(snapshot, GoogleDriveHistoryData.decode(wire, slot, device))
+        rejected(R.string.gse_history_invalid) {
+            GoogleDriveHistoryData.decode(wire.replace("\"schema\":2", "\"schema\":1"), slot, device)
+        }
+    }
+
+    @Test fun hintSurvivesLegacyNewerRewindAndEqualTimestampEnrichment() {
+        val legacy = film.copy(kind = "ep")
+        val enriched = legacy.copy(seriesKey = "b".repeat(32))
+        val rewind = legacy.copy(positionMillis = 5_000, updatedAtMillis = timestamp + 2)
+        val expected = rewind.copy(seriesKey = enriched.seriesKey)
+        for (order in listOf(listOf(legacy, enriched, rewind), listOf(rewind, legacy, enriched),
+            listOf(enriched, rewind, legacy))) {
+            val result = hashMapOf<GoogleDriveHistoryData.Key, GoogleDriveHistoryData.Entry>()
+            GoogleDriveHistoryData.mergeInto(result, order)
+            assertEquals(expected, result[legacy.identity])
+        }
+        val map = hashMapOf(legacy.identity to legacy)
+        GoogleDriveHistoryData.mergeInto(map, listOf(enriched))
+        assertEquals(enriched, map[legacy.identity])
+    }
+
+    @Test fun rejectsInvalidSeriesHintsAndHintsOnMovies() {
+        assertFalse(GoogleDriveHistoryData.validEntry(film.copy(seriesKey = "b".repeat(32))))
+        assertFalse(GoogleDriveHistoryData.validEntry(film.copy(kind = "ep", seriesKey = "https://example.invalid")))
+        assertTrue(GoogleDriveHistoryData.validEntry(film.copy(kind = "ep", seriesKey = "b".repeat(32))))
     }
 
     @Test fun overflowFailsInsteadOfTruncatingHistory() {

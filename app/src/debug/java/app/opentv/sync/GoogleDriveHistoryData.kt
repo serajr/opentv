@@ -16,7 +16,8 @@ import kotlinx.serialization.json.Json
  */
 internal object GoogleDriveHistoryData {
     const val KIND = "opentv-gse-history"
-    const val SCHEMA = 1
+    const val SCHEMA = 2
+    private const val LEGACY_SCHEMA = 1
     const val MAX_ENTRIES = 20_000
     const val MAX_MERGED = 60_000
     const val MAX_BYTES = 4 * 1024 * 1024
@@ -32,6 +33,8 @@ internal object GoogleDriveHistoryData {
         val positionMillis: Long,
         val durationMillis: Long,
         val updatedAtMillis: Long,
+        // Optional opaque lookup hint, introduced in schema 2. Never the playback identity.
+        val seriesKey: String? = null,
     ) {
         val identity: Key get() = Key(kind, key)
     }
@@ -51,6 +54,7 @@ internal object GoogleDriveHistoryData {
 
     fun validEntry(entry: Entry, now: Long = System.currentTimeMillis()): Boolean =
         (entry.kind == "movie" || entry.kind == "ep") && hash.matches(entry.key) &&
+            (entry.seriesKey == null || (entry.kind == "ep" && hash.matches(entry.seriesKey))) &&
             entry.durationMillis > 0L &&
             entry.positionMillis in 0L..entry.durationMillis &&
             entry.updatedAtMillis > 0L &&
@@ -81,7 +85,19 @@ internal object GoogleDriveHistoryData {
             if (previous == null) {
                 if (target.size >= limit) tooLarge()
                 target[key] = entry
-            } else if (newer(entry, previous)) target[key] = entry
+            } else {
+                // Locator metadata is independent of playback time. Carry a known hint
+                // forward even when an older/legacy snapshot wins or has the same event.
+                // If aliases provide different hints, pick deterministically; the exact
+                // episode hash still has to resolve uniquely after a fetch.
+                val winner = if (newer(entry, previous)) entry else previous
+                val hint = when {
+                    entry.seriesKey == null -> previous.seriesKey
+                    previous.seriesKey == null -> entry.seriesKey
+                    else -> minOf(entry.seriesKey, previous.seriesKey)
+                }
+                target[key] = if (winner.seriesKey == hint) winner else winner.copy(seriesKey = hint)
+            }
         }
     }
 
@@ -92,14 +108,15 @@ internal object GoogleDriveHistoryData {
     }
 
     private fun validate(snapshot: Snapshot, slotId: String, deviceId: String) {
-        if (snapshot.kind != KIND || snapshot.schema != SCHEMA ||
+        if (snapshot.kind != KIND || (snapshot.schema != SCHEMA && snapshot.schema != LEGACY_SCHEMA) ||
             !validId(slotId) || !validId(deviceId) ||
             snapshot.slotId != slotId || snapshot.deviceId != deviceId) invalid()
         if (snapshot.positions.size > MAX_ENTRIES) tooLarge()
         val now = System.currentTimeMillis()
         val seen = HashSet<Key>()
         for (entry in snapshot.positions) {
-            if (!validEntry(entry, now) || !seen.add(entry.identity)) invalid()
+            if (!validEntry(entry, now) || !seen.add(entry.identity) ||
+                (snapshot.schema == LEGACY_SCHEMA && entry.seriesKey != null)) invalid()
         }
     }
 

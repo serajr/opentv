@@ -7,6 +7,7 @@ package app.opentv.sync
 
 import android.content.Context
 import android.util.AtomicFile
+import android.os.SystemClock
 import androidx.room.withTransaction
 import app.opentv.R
 import app.opentv.core.ServiceLocator
@@ -27,7 +28,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * The manual history-only path; deliberately does not call SyncEngine.gather/apply,
+ * The shared history-only path; deliberately does not call SyncEngine.gather/apply,
  * which also transfers curation and recordings and maps profiles by name.
  * Uses the same SyncKeys normalization and Room tables as native sync.
  */
@@ -49,6 +50,9 @@ internal object GoogleDriveHistorySync {
     // A large remote history must not trigger an unbounded catalogue download.
     private const val MAX_SERIES_REQUESTS = 8
     private const val SERIES_TIMEOUT_MS = 20_000L
+    private const val MAX_RECENT_SERIES_ATTEMPTS = 512
+    // Accessed only under the history Mutex. Fairly rotate past repeatedly unavailable shows.
+    private val recentSeriesAttempts = LinkedHashMap<Pair<String, String>, Long>()
 
     suspend fun run(
         context: Context,
@@ -56,12 +60,14 @@ internal object GoogleDriveHistorySync {
         expected: GoogleDriveProfileLinkStore.Link,
         session: GoogleDriveAuthorizationProbe.Session,
         action: Action,
+        extraGuard: suspend () -> Unit = {},
     ): Result = withContext(Dispatchers.IO) {
         mutex.withLock {
             val app = context.applicationContext
             val graph = ServiceLocator.get(app)
             suspend fun check() {
                 currentCoroutineContext().ensureActive()
+                extraGuard()
                 if (!expected.enabled || expected.permissionId != session.account.permissionId ||
                     graph.settings.activeProfileId.value != profileId ||
                     GoogleDriveProfileLinkStore.isRetired(profileId) ||
@@ -86,7 +92,7 @@ internal object GoogleDriveHistorySync {
                 Action.READ -> {
                     val remote = cloud.readAll()
                     check()
-                    val result = apply(graph, profileId, remote.entries) { check() }
+                    val result = apply(graph, profileId, expected.slot.id, remote.entries) { check() }
                     Result(action, remote.entries.size, applied = result.applied,
                         skipped = result.skipped, files = remote.files,
                         seriesRequested = result.seriesRequested)
@@ -242,6 +248,7 @@ internal object GoogleDriveHistorySync {
      */
     private suspend fun hydrate(
         graph: ServiceLocator.Graph,
+        slotId: String,
         requested: List<String>,
         sources: List<Source>,
         guard: suspend () -> Unit,
@@ -259,7 +266,10 @@ internal object GoogleDriveHistorySync {
             }
         }
         var attempts = 0
-        for (hint in requested) {
+        // Never-attempted hints first, then least-recent attempt. Stable sort preserves
+        // newest-history order for equal attempt times.
+        val ordered = requested.sortedBy { recentSeriesAttempts[slotId to it] ?: Long.MIN_VALUE }
+        for (hint in ordered) {
             if (attempts >= MAX_SERIES_REQUESTS) break
             guard()
             val target = index.get(hint) ?: continue
@@ -270,6 +280,12 @@ internal object GoogleDriveHistorySync {
             if (graph.database.series().byProviderId(source.id, target.seriesId) == null) continue
             guard()
             attempts++
+            val attemptKey = slotId to hint
+            recentSeriesAttempts.remove(attemptKey)
+            recentSeriesAttempts[attemptKey] = SystemClock.elapsedRealtime()
+            while (recentSeriesAttempts.size > MAX_RECENT_SERIES_ATTEMPTS) {
+                recentSeriesAttempts.remove(recentSeriesAttempts.keys.first())
+            }
             try {
                 // Native repository may use cached episodes or retrieve them from the provider.
                 // Timeout is cooperative; provider/network timeout still governs blocking IO.
@@ -290,6 +306,7 @@ internal object GoogleDriveHistorySync {
     private suspend fun apply(
         graph: ServiceLocator.Graph,
         profileId: Long,
+        slotId: String,
         entries: List<GoogleDriveHistoryData.Entry>,
         guard: suspend () -> Unit,
     ): ApplyResult {
@@ -302,7 +319,7 @@ internal object GoogleDriveHistorySync {
         var episodes = resolve(graph, "ep", servers, episodeKeys)
         guard()
         val requested = GoogleDriveSeriesLocator.requested(entries, episodes::unresolved)
-        val attempts = hydrate(graph, requested, sources, guard)
+        val attempts = hydrate(graph, slotId, requested, sources, guard)
         // Even after loading a matching show, never infer an episode from its number/title.
         // Re-index exact native stream keys, including ambiguity across all catalogue rows.
         if (attempts > 0) episodes = resolve(graph, "ep", servers, episodeKeys)

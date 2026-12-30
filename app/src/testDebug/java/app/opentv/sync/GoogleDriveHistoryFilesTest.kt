@@ -135,6 +135,29 @@ class GoogleDriveHistoryFilesTest {
         assertEquals(peerBytes, drive.records.getValue("peer-file").payload)
     }
 
+    @Test fun migrationEnrichesOwnLegacyFileWithoutTouchingPeerAndKeepsNewerProgress() = runBlocking {
+        val drive = Drive()
+        val old = film.copy(kind = "ep")
+        val rewind = old.copy(positionMillis = 10_000, updatedAtMillis = old.updatedAtMillis + 1)
+        drive.seed("own-file", own, listOf(old))
+        drive.seed("peer-file", peer, listOf(rewind))
+        // Simulate both files exactly as 06-T1 wrote them: schema 1 and no seriesKey.
+        for (stored in drive.records.values) {
+            stored.payload = stored.payload.replace("\"schema\":2", "\"schema\":1")
+                .replace(",\"seriesKey\":null", "")
+        }
+        val peerBytes = drive.records.getValue("peer-file").payload
+        val files = drive.open()
+        assertEquals(listOf(rewind), files.readAll().entries)
+        val hint = "b".repeat(32)
+        assertTrue(files.publish(own, listOf(old.copy(seriesKey = hint))).changed)
+        assertEquals(1, drive.writes)
+        assertEquals(peerBytes, drive.records.getValue("peer-file").payload)
+        assertEquals(listOf(rewind.copy(seriesKey = hint)), files.readAll().entries)
+        assertFalse(files.publish(own, listOf(old.copy(seriesKey = hint))).changed)
+        assertEquals(1, drive.writes)
+    }
+
     @Test fun emptyAndDuplicateHistoriesNeverTriggerAWrite() = runBlocking {
         val drive = Drive()
         val files = drive.open()

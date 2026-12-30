@@ -557,7 +557,7 @@ private fun ProfileAuthorizationProbe(
                 }
             }
 
-            // 06-T1 is deliberately manual. A successful binding alone is not a sync.
+            // 07-T1 is deliberately manual. A successful binding alone is not a sync.
             if (!waitingForTv && connected != null && saved?.enabled == true && verifiedLink) {
                 historyResult?.let { result ->
                     val message = when (result.action) {
@@ -565,7 +565,7 @@ private fun ProfileAuthorizationProbe(
                             stringResource(R.string.gse_history_empty)
                         } else {
                             stringResource(R.string.gse_history_read_done, result.files, result.positions,
-                                result.applied, result.skipped)
+                                result.applied, result.skipped, result.seriesRequested)
                         }
                         GoogleDriveHistorySync.Action.WRITE -> stringResource(
                             if (result.changed) R.string.gse_history_write_done else R.string.gse_history_unchanged,

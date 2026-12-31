@@ -588,11 +588,19 @@ private fun ProfileAuthorizationProbe(
                         stringResource(R.string.gse_history_read_done, result.files, result.positions,
                             result.applied, result.skipped, result.seriesRequested),
                         style = MaterialTheme.typography.bodySmall)
+                    if (result.removals > 0 || result.removed > 0) {
+                        Text(stringResource(R.string.gse_removal_read_count, result.removals, result.removed),
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                 }
                 status?.write?.let { result ->
                     Text(stringResource(if (result.changed) R.string.gse_history_write_done
                         else R.string.gse_history_unchanged, result.positions, result.skipped),
                         style = MaterialTheme.typography.bodySmall)
+                    if (result.removals > 0) {
+                        Text(stringResource(R.string.gse_removal_write_count, result.removals),
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                 }
                 if (connected != null && verifiedLink) {
                     Button(enabled = !busy && status?.phase != GoogleDriveAutoSync.Phase.WORKING,

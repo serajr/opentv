@@ -42,6 +42,8 @@ internal object GoogleDriveHistorySync {
         val files: Int = 0,
         val changed: Boolean = false,
         val seriesRequested: Int = 0,
+        val removals: Int = 0,
+        val removed: Int = 0,
     )
 
     // Serializes history operations across pane/activity instances in this process.
@@ -84,18 +86,36 @@ internal object GoogleDriveHistorySync {
             when (action) {
                 Action.WRITE -> {
                     val device = deviceId(app)
-                    val local = collect(graph, profileId)
+                    val (local, markers) = graph.database.withTransaction {
+                        check()
+                        collect(graph, profileId, graph.database.sources().all()) to
+                            graph.database.driveHistoryRemovals().forSlot(profileId, expected.slot.id)
+                    }
+                    val barriers = GoogleDriveHistoryData.RemovalIndex(markers.map(GoogleDriveHistoryChanges::wire))
                     check()
-                    val result = cloud.publish(device, local.entries)
-                    Result(action, result.entries, skipped = local.skipped, changed = result.changed)
+                    val result = cloud.publish(device, local.entries.filterNot { barriers.blocks(it) },
+                        markers.filter { it.pending }.map(GoogleDriveHistoryChanges::wire),
+                        markers.map(GoogleDriveHistoryChanges::wire))
+                    // A newer action during upload remains pending; only acknowledge the
+                    // exact events captured before the verified write (or an equivalent snapshot).
+                    graph.database.withTransaction {
+                        check()
+                        val dao = graph.database.driveHistoryRemovals()
+                        for (marker in markers.filter { it.pending }) {
+                            dao.acknowledge(profileId, expected.slot.id, marker.kind, marker.key, marker.updatedAtMillis)
+                        }
+                        check()
+                    }
+                    Result(action, result.entries, skipped = local.skipped, changed = result.changed,
+                        removals = result.removals)
                 }
                 Action.READ -> {
                     val remote = cloud.readAll()
                     check()
-                    val result = apply(graph, profileId, expected.slot.id, remote.entries) { check() }
+                    val result = apply(graph, profileId, expected.slot.id, remote.entries, remote.removals) { check() }
                     Result(action, remote.entries.size, applied = result.applied,
                         skipped = result.skipped, files = remote.files,
-                        seriesRequested = result.seriesRequested)
+                        seriesRequested = result.seriesRequested, removals = result.removals, removed = result.removed)
                 }
             }
         }
@@ -166,8 +186,7 @@ internal object GoogleDriveHistorySync {
             row.updatedAtMillis, seriesKey)
 
     /** Only the linked local profile, only native movie:/ep: rows. Batched catalogue lookups. */
-    private suspend fun collect(graph: ServiceLocator.Graph, profileId: Long): LocalHistory {
-        val sources = graph.sourceRepository.observeAll().first()
+    private suspend fun collect(graph: ServiceLocator.Graph, profileId: Long, sources: List<Source>): LocalHistory {
         val servers = mediaServers(sources)
         val providers = sources.mapNotNull { source ->
             GoogleDriveSeriesLocator.providerKey(source)?.let { source.id to it }
@@ -221,7 +240,50 @@ internal object GoogleDriveHistorySync {
         fun unresolved(key: GoogleDriveHistoryData.Key): Boolean = key !in ids && key !in ambiguous
     }
 
-    private data class ApplyResult(val applied: Int, val skipped: Int, val seriesRequested: Int)
+    private data class ApplyResult(
+        val applied: Int, val skipped: Int, val seriesRequested: Int, val removals: Int, val removed: Int,
+    )
+
+    /** Resolve only local playback rows; no network access or guessed titles. */
+    private suspend fun removeStale(
+        graph: ServiceLocator.Graph, profileId: Long, identity: HistoryIdentity,
+        barriers: GoogleDriveHistoryData.RemovalIndex, guard: suspend () -> Unit,
+    ): Int {
+        val allRows = graph.playbackPositions.forProfile(profileId)
+        val rows = allRows.mapNotNull(::localPosition)
+        var removed = 0
+        val orphaned = allRows.filter {
+            (it.mediaKey.startsWith("movie:") || it.mediaKey.startsWith("ep:")) &&
+                localPosition(it) == null && barriers.blocks(it.mediaKey.substringBefore(':'), null, null, it.updatedAtMillis)
+        }.map { it.mediaKey }
+        for (batch in orphaned.chunked(CHUNK)) {
+            guard()
+            graph.playbackPositions.deleteAll(profileId, batch)
+            removed += batch.size
+        }
+        for (kind in listOf("movie", "ep")) {
+            for (batch in rows.filter { it.kind == kind }.chunked(CHUNK)) {
+                guard()
+                val ids = batch.map { it.id }.distinct()
+                val eps = if (kind == "ep") graph.database.episodes().byIds(ids).associateBy { it.id } else emptyMap()
+                val movies = if (kind == "movie") graph.database.movies().byIds(ids).associateBy { it.id } else emptyMap()
+                val stale = batch.mapNotNull { item ->
+                    val ep = eps[item.id]
+                    val key = (ep?.streamUrl ?: movies[item.id]?.streamUrl)?.let(identity::key)
+                    val group = ep?.let { identity.seriesKey(it.sourceId, it.seriesId) }
+                    item.row.mediaKey.takeIf {
+                        barriers.blocks(kind, key, group, item.row.updatedAtMillis)
+                    }
+                }
+                if (stale.isNotEmpty()) {
+                    guard()
+                    graph.playbackPositions.deleteAll(profileId, stale)
+                    removed += stale.size
+                }
+            }
+        }
+        return removed
+    }
 
     private suspend fun resolve(
         graph: ServiceLocator.Graph,
@@ -308,48 +370,64 @@ internal object GoogleDriveHistorySync {
         profileId: Long,
         slotId: String,
         entries: List<GoogleDriveHistoryData.Entry>,
+        removals: List<GoogleDriveHistoryData.Removal>,
         guard: suspend () -> Unit,
     ): ApplyResult {
-        if (entries.isEmpty()) return ApplyResult(0, 0, 0)
         val sources = graph.sourceRepository.observeAll().first()
         val servers = mediaServers(sources)
-        val movieKeys = entries.asSequence().filter { it.kind == "movie" }.map { it.identity }.toSet()
-        val episodeKeys = entries.asSequence().filter { it.kind == "ep" }.map { it.identity }.toSet()
+        // Preliminary filter avoids catalogue requests for known removed content. Final
+        // decisions use the latest local markers and actual local series membership in Room.
+        val preliminary = LinkedHashMap<GoogleDriveHistoryData.Key, GoogleDriveHistoryData.Removal>()
+        GoogleDriveHistoryData.mergeRemovals(preliminary, graph.database.driveHistoryRemovals()
+            .forSlot(profileId, slotId).map(GoogleDriveHistoryChanges::wire))
+        GoogleDriveHistoryData.mergeRemovals(preliminary, removals)
+        val early = GoogleDriveHistoryData.RemovalIndex(preliminary.values)
+        val eligible = entries.filterNot { early.blocks(it, null) }
+        val movieKeys = eligible.asSequence().filter { it.kind == "movie" }.map { it.identity }.toSet()
+        val episodeKeys = eligible.asSequence().filter { it.kind == "ep" }.map { it.identity }.toSet()
         val movies = resolve(graph, "movie", servers, movieKeys)
         var episodes = resolve(graph, "ep", servers, episodeKeys)
         guard()
-        val requested = GoogleDriveSeriesLocator.requested(entries, episodes::unresolved)
+        val requested = GoogleDriveSeriesLocator.requested(eligible.filterNot { early.blocks(it) }, episodes::unresolved)
         val attempts = hydrate(graph, slotId, requested, sources, guard)
         // Even after loading a matching show, never infer an episode from its number/title.
         // Re-index exact native stream keys, including ambiguity across all catalogue rows.
         if (attempts > 0) episodes = resolve(graph, "ep", servers, episodeKeys)
-        val candidates = entries.mapNotNull { remote ->
+        val candidates = eligible.mapNotNull { remote ->
             val matches = if (remote.kind == "movie") movies else episodes
             matches.id(remote.identity)?.let { remote to it }
         }
         guard()
 
         // All remote files have been validated before any local mutation. Recheck each target row
-        // and the newest local event inside one transaction, so native writes cannot be lost
-        // to a read-then-upsert race. No Room schema migration and no delete.
+        // and the newest local event inside one transaction. Persist barriers before deleting
+        // or importing positions; a stale peer or delayed native save cannot resurrect them.
         return graph.database.withTransaction {
             guard()
             if (graph.profiles.all().none { it.id == profileId }) {
                 throw GoogleDriveAuthorizationProbe.Failure(R.string.gse_history_link_changed)
             }
+            val currentIdentity = HistoryIdentity(graph.database.sources().all())
+            val markers = GoogleDriveHistoryChanges.merge(graph, profileId, slotId, removals, pending = false)
+            val barriers = GoogleDriveHistoryData.RemovalIndex(markers.map(GoogleDriveHistoryChanges::wire))
+            val removed = if (markers.isEmpty()) 0 else removeStale(graph, profileId, currentIdentity, barriers, guard)
             val local = graph.playbackPositions.forProfile(profileId).associateBy { it.mediaKey }
             var applied = 0
-            var skipped = entries.size - candidates.size
+            val matched = candidates.map { it.first.identity }.toHashSet()
+            var skipped = eligible.count { it.identity !in matched && !barriers.blocks(it) }
             for (kind in listOf("movie", "ep")) {
                 for (batch in candidates.filter { it.first.kind == kind }.chunked(CHUNK)) {
                     currentCoroutineContext().ensureActive()
                     val ids = batch.map { it.second }.distinct()
-                    val addresses = if (kind == "movie") graph.database.movies().byIds(ids).associate { it.id to it.streamUrl }
-                        else graph.database.episodes().byIds(ids).associate { it.id to it.streamUrl }
+                    val movieRows = if (kind == "movie") graph.database.movies().byIds(ids).associateBy { it.id } else emptyMap()
+                    val episodeRows = if (kind == "ep") graph.database.episodes().byIds(ids).associateBy { it.id } else emptyMap()
                     val updates = ArrayList<PlaybackPosition>()
                     for ((remote, id) in batch) {
-                        val url = addresses[id]
-                        if (url == null || SyncKeys.key(url, servers) != remote.key) {
+                        val ep = episodeRows[id]
+                        val url = movieRows[id]?.streamUrl ?: ep?.streamUrl
+                        val group = ep?.let { currentIdentity.seriesKey(it.sourceId, it.seriesId) }
+                        if (barriers.blocks(remote, group)) continue
+                        if (url == null || currentIdentity.key(url) != remote.key) {
                             skipped++
                             continue
                         }
@@ -368,7 +446,7 @@ internal object GoogleDriveHistorySync {
                 }
             }
             guard()
-            ApplyResult(applied, skipped, attempts)
+            ApplyResult(applied, skipped, attempts, removals.size, removed)
         }
     }
 }

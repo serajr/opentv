@@ -5,6 +5,7 @@
  */
 package app.opentv.ui.vod
 
+import app.opentv.sync.GoogleDriveHistoryChanges
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -374,7 +375,20 @@ fun MyViewScreen(
     val hasHistory = continueMovies.isNotEmpty() || continueShows.isNotEmpty() ||
         watchedMovies.isNotEmpty() || watchedShows.isNotEmpty()
     val hasFavourites = favMovies.isNotEmpty() || favSeries.isNotEmpty()
+    val activeProfileId by settings.activeProfileId.collectAsState()
+    var clearOwner by remember { mutableStateOf<Long?>(null) }
+    var clearReady by remember { mutableStateOf(false) }
+    var cloudClearMessage by remember { mutableStateOf<String?>(null) }
     var confirmClearAll by remember { mutableStateOf(false) }
+    LaunchedEffect(confirmClearAll, activeProfileId) {
+        if (confirmClearAll && clearOwner == activeProfileId) {
+            cloudClearMessage = GoogleDriveHistoryChanges.clearConfirmation(context, activeProfileId)
+            clearReady = true
+        } else {
+            confirmClearAll = false
+            clearReady = false
+        }
+    }
 
     if (!hasHistory && !hasFavourites) {
         EmptyVod(
@@ -388,11 +402,11 @@ fun MyViewScreen(
         AlertDialog(
             onDismissRequest = { confirmClearAll = false },
             title = { Text(stringResource(R.string.my_view_clear_all_title)) },
-            text = { Text(stringResource(R.string.my_view_clear_all_message)) },
+            text = { Text(cloudClearMessage ?: stringResource(R.string.my_view_clear_all_message)) },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = clearReady && clearOwner == activeProfileId, onClick = {
                     confirmClearAll = false
-                    viewModel.clearWatchHistory()
+                    clearOwner?.let { viewModel.clearWatchHistory(it) }
                 }) { Text(stringResource(R.string.my_view_clear_all_confirm)) }
             },
             dismissButton = {
@@ -416,7 +430,12 @@ fun MyViewScreen(
                 Text(stringResource(R.string.nav_my_view), style = MaterialTheme.typography.headlineMedium)
                 Spacer(Modifier.weight(1f))
                 if (hasHistory) {
-                    IconButton(onClick = { confirmClearAll = true }) {
+                    IconButton(onClick = {
+                        clearOwner = activeProfileId
+                        clearReady = false
+                        cloudClearMessage = null
+                        confirmClearAll = true
+                    }) {
                         Icon(
                             Icons.Filled.DeleteSweep,
                             contentDescription = stringResource(R.string.my_view_clear_all_confirm),

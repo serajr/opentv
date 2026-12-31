@@ -5,6 +5,7 @@
  */
 package app.opentv.ui
 
+import app.opentv.sync.GoogleDriveHistoryChanges
 import androidx.annotation.VisibleForTesting
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
@@ -1229,6 +1230,7 @@ class VodViewModel(app: Application) : AndroidViewModel(app) {
         val series: Series? = null,
         /** The other copies of the film that this one stands for. */
         val otherCopies: List<String> = emptyList(),
+        val ownerProfileId: Long = 0L,
     )
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -1307,6 +1309,7 @@ class VodViewModel(app: Application) : AndroidViewModel(app) {
                                 add(
                                     HistoryItem(
                                         mediaKey = position.mediaKey,
+                                        ownerProfileId = position.profileId,
                                         title = movie.displayTitle,
                                         resumeTitle = movie.displayTitle,
                                         subtitle = movie.year?.toString(),
@@ -1328,6 +1331,7 @@ class VodViewModel(app: Application) : AndroidViewModel(app) {
                                     add(
                                         HistoryItem(
                                             mediaKey = position.mediaKey,
+                                            ownerProfileId = position.profileId,
                                             title = show.displayTitle,
                                             resumeTitle = episode.numberedTitle,
                                             subtitle = "$episodeLabel · ${episode.title.ifBlank { episodeLabel }}",
@@ -1352,24 +1356,26 @@ class VodViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearHistoryItem(item: HistoryItem) {
         val profileId = settings.activeProfileId.value
+        if (item.ownerProfileId != profileId) return
+        val eventAt = System.currentTimeMillis()
         viewModelScope.launch {
-            when {
-                item.movie != null ->
-                    (item.otherCopies + item.mediaKey).forEach { graph.playbackPositions.delete(profileId, it) }
-                item.series != null -> graph.playbackPositions.deleteForSeries(
-                    profileId,
-                    item.series.sourceId,
-                    item.series.seriesId,
-                )
-            }
+            GoogleDriveHistoryChanges.removeItem(
+                getApplication(), profileId,
+                if (item.movie != null) item.otherCopies + item.mediaKey else emptyList(),
+                item.series, eventAt,
+            )
         }
     }
 
-    fun clearWatchHistory() {
-        val profileId = settings.activeProfileId.value
+    fun clearWatchHistory() = clearWatchHistory(settings.activeProfileId.value)
+
+    fun clearWatchHistory(expectedProfileId: Long) {
+        if (settings.activeProfileId.value != expectedProfileId) return
+        val eventAt = System.currentTimeMillis()
         viewModelScope.launch {
-            graph.playbackPositions.deleteForProfile(profileId)
-            graph.addons.forgetAllBut(graph.playbackPositions.addonKeys().toSet())
+            if (GoogleDriveHistoryChanges.clearAll(getApplication(), expectedProfileId, eventAt)) {
+                graph.addons.forgetAllBut(graph.playbackPositions.addonKeys().toSet())
+            }
         }
     }
 

@@ -7,6 +7,7 @@ package app.opentv.data.model
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
@@ -521,6 +522,28 @@ data class PlaybackPosition(
             PlaybackPosition(profileId, mediaKey, positionMillis = 1, durationMillis = 1, updatedAtMillis = now)
     }
 }
+
+/**
+ * Explicit Google Drive history removal. The opaque identity is scoped to one
+ * local profile and its linked cloud slot. Pending changes are durable in Room.
+ * Not part of the ordinary device/NAS sync bundle.
+ */
+@Entity(
+    tableName = "drive_history_removals",
+    primaryKeys = ["profileId", "slotId", "kind", "key"],
+    foreignKeys = [ForeignKey(
+        entity = Profile::class, parentColumns = ["id"], childColumns = ["profileId"],
+        onDelete = ForeignKey.CASCADE,
+    )],
+)
+data class DriveHistoryRemoval(
+    val profileId: Long,
+    val slotId: String,
+    val kind: String,
+    val key: String,
+    val updatedAtMillis: Long,
+    val pending: Boolean,
+)
 
 /** A stretch of an episode or film a viewer may want to jump over. */
 enum class SkipKind { INTRO, RECAP, CREDITS }

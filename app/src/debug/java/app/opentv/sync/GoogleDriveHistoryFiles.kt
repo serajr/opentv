@@ -33,8 +33,11 @@ internal class GoogleDriveHistoryFiles private constructor(
     private val guard: suspend () -> Unit,
 ) {
     private data class FileRef(val fileId: String, val deviceId: String)
-    data class ReadResult(val entries: List<GoogleDriveHistoryData.Entry>, val files: Int)
-    data class WriteResult(val entries: Int, val changed: Boolean)
+    data class ReadResult(
+        val entries: List<GoogleDriveHistoryData.Entry>, val files: Int,
+        val removals: List<GoogleDriveHistoryData.Removal> = emptyList(),
+    )
+    data class WriteResult(val entries: Int, val changed: Boolean, val removals: Int = 0)
 
     companion object {
         private const val TAG_KEY = "otvGseHistory"
@@ -153,17 +156,25 @@ internal class GoogleDriveHistoryFiles private constructor(
     suspend fun readAll(): ReadResult {
         val refs = list()
         val merged = LinkedHashMap<GoogleDriveHistoryData.Key, GoogleDriveHistoryData.Entry>()
+        val removals = LinkedHashMap<GoogleDriveHistoryData.Key, GoogleDriveHistoryData.Removal>()
         var count = 0
+        var removalCount = 0
         for (ref in refs) {
             val snapshot = read(ref)
             count += snapshot.positions.size
-            if (count > MAX_READ_ENTRIES) GoogleDriveHistoryData.tooLarge()
+            removalCount += snapshot.removals.size
+            if (count > MAX_READ_ENTRIES || removalCount > MAX_READ_ENTRIES) GoogleDriveHistoryData.tooLarge()
             GoogleDriveHistoryData.mergeInto(merged, snapshot.positions)
+            GoogleDriveHistoryData.mergeRemovals(removals, snapshot.removals)
         }
-        return ReadResult(merged.values.toList(), refs.size)
+        return ReadResult(merged.values.toList(), refs.size, removals.values.toList())
     }
 
-    suspend fun publish(deviceId: String, local: List<GoogleDriveHistoryData.Entry>): WriteResult {
+    suspend fun publish(
+        deviceId: String, local: List<GoogleDriveHistoryData.Entry>,
+        localRemovals: List<GoogleDriveHistoryData.Removal> = emptyList(),
+        knownRemovals: List<GoogleDriveHistoryData.Removal> = emptyList(),
+    ): WriteResult {
         if (!GoogleDriveHistoryData.validId(deviceId)) GoogleDriveHistoryData.invalid()
         val refs = list()
         val ref = refs.singleOrNull { it.deviceId == deviceId }
@@ -171,14 +182,22 @@ internal class GoogleDriveHistoryFiles private constructor(
         val merged = LinkedHashMap<GoogleDriveHistoryData.Key, GoogleDriveHistoryData.Entry>()
         // Keep previously uploaded keys, even if the local catalogue no longer contains them.
         // A stale local DB cannot roll back the previous snapshot of this installation.
-        GoogleDriveHistoryData.mergeInto(merged, previous?.positions.orEmpty(), GoogleDriveHistoryData.MAX_ENTRIES)
-        GoogleDriveHistoryData.mergeInto(merged, local, GoogleDriveHistoryData.MAX_ENTRIES)
-        val snapshot = GoogleDriveHistoryData.snapshot(slotId, deviceId, merged.values)
-        if (previous != null && previous.positions.toSet() == snapshot.positions.toSet()) {
-            return WriteResult(snapshot.positions.size, false)
+        val removals = LinkedHashMap<GoogleDriveHistoryData.Key, GoogleDriveHistoryData.Removal>()
+        GoogleDriveHistoryData.mergeRemovals(removals, previous?.removals.orEmpty())
+        GoogleDriveHistoryData.mergeRemovals(removals, localRemovals)
+        val known = LinkedHashMap(removals)
+        GoogleDriveHistoryData.mergeRemovals(known, knownRemovals)
+        val barriers = GoogleDriveHistoryData.RemovalIndex(known.values)
+        GoogleDriveHistoryData.mergeInto(merged, previous?.positions.orEmpty().filterNot { barriers.blocks(it) },
+            GoogleDriveHistoryData.MAX_ENTRIES)
+        GoogleDriveHistoryData.mergeInto(merged, local.filterNot { barriers.blocks(it) }, GoogleDriveHistoryData.MAX_ENTRIES)
+        val snapshot = GoogleDriveHistoryData.snapshot(slotId, deviceId, merged.values, removals.values)
+        if (previous != null && previous.positions.toSet() == snapshot.positions.toSet() &&
+            previous.removals.toSet() == snapshot.removals.toSet()) {
+            return WriteResult(snapshot.positions.size, false, snapshot.removals.size)
         }
-        // Do not create a useless empty file, nor replace a peer's history with an empty DB.
-        if (ref == null && snapshot.positions.isEmpty()) return WriteResult(0, false)
+        // A removal-only snapshot is meaningful; a truly empty file is not.
+        if (ref == null && snapshot.positions.isEmpty() && snapshot.removals.isEmpty()) return WriteResult(0, false)
         if (ref == null && refs.size >= MAX_FILES) GoogleDriveHistoryData.tooLarge()
         val content = GoogleDriveHistoryData.encode(snapshot).toRequestBody(jsonType)
         val written = if (ref == null) {
@@ -203,6 +222,6 @@ internal class GoogleDriveHistoryFiles private constructor(
             read(written) != snapshot) {
             throw GoogleDriveAuthorizationProbe.Failure(R.string.gse_history_readback_failed)
         }
-        return WriteResult(snapshot.positions.size, true)
+        return WriteResult(snapshot.positions.size, true, snapshot.removals.size)
     }
 }

@@ -196,6 +196,12 @@ internal object GoogleDriveAutoSync {
         }
     }
 
+    /** Room already persisted the removal and its pending flag atomically. */
+    fun removalCommitted(context: Context, profileId: Long) {
+        startup(context)
+        signals.trySend(Unit)
+    }
+
     /** Explicit user action: publish then pull, serialized with automatic work. */
     fun syncNow(context: Context, profileId: Long) {
         val app = context.applicationContext
@@ -243,6 +249,9 @@ internal object GoogleDriveAutoSync {
         withContext(Dispatchers.IO) {
             try {
                 val link = GoogleDriveProfileLinkStore.read(app, profileId)
+                val removals = ServiceLocator.get(app).database.driveHistoryRemovals()
+                if (link == null) removals.forgetProfile(profileId)
+                else removals.forgetOtherSlots(profileId, link.slot.id)
                 if (link?.enabled != true) Pending.clear(app, profileId)
                 else synchronized(lock) {
                     if (foreground && ServiceLocator.get(app).settings.activeProfileId.value == profileId) {
@@ -279,7 +288,7 @@ internal object GoogleDriveAutoSync {
     }
 
     private data class Plan(
-        val epoch: Long, val read: Boolean, val write: Pending.Marker?, val force: Boolean,
+        val epoch: Long, val read: Boolean, val write: Pending.Marker?, val removalPending: Boolean, val force: Boolean,
     )
 
     private suspend fun runPending(app: Context, graph: ServiceLocator.Graph) {
@@ -296,6 +305,7 @@ internal object GoogleDriveAutoSync {
             update(id, epoch, link.slot.id) { it.copy(phase = Phase.ATTENTION, reason = R.string.gse_auto_pending_failed) }
             return
         }
+        val removalPending = graph.database.driveHistoryRemovals().hasPending(id, link.slot.id)
         val now = SystemClock.elapsedRealtime()
         val plan = synchronized(lock) {
             val r = state(id)
@@ -324,8 +334,8 @@ internal object GoogleDriveAutoSync {
                     }
                 }
             }
-            if (!pull && dirty == null) return@synchronized null
-            val p = Plan(r.epoch, pull, dirty, r.force)
+            if (!pull && dirty == null && !removalPending) return@synchronized null
+            val p = Plan(r.epoch, pull, dirty, removalPending, r.force)
             if (pull) {
                 r.read = false
                 r.lastReadAttempt = now
@@ -350,11 +360,11 @@ internal object GoogleDriveAutoSync {
             guard()
             val session = grant(app, id, link, plan.epoch)
             guard()
-            if (plan.write != null) {
+            if (plan.write != null || plan.removalPending) {
                 val result = GoogleDriveHistorySync.run(app, id, link, session,
                     GoogleDriveHistorySync.Action.WRITE, extraGuard = { guard() })
                 guard()
-                Pending.clearIf(app, id, plan.write)
+                plan.write?.let { Pending.clearIf(app, id, it) }
                 update(id, plan.epoch, slot) { it.copy(write = result, lastSuccessMillis = System.currentTimeMillis()) }
             }
             if (plan.read) {

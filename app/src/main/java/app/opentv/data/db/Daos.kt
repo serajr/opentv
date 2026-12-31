@@ -21,6 +21,7 @@ import app.opentv.data.model.EpgFeed
 import app.opentv.data.model.Episode
 import app.opentv.data.model.Movie
 import app.opentv.data.model.PlaybackPosition
+import app.opentv.data.model.DriveHistoryRemoval
 import app.opentv.data.model.Profile
 import app.opentv.data.model.Programme
 import app.opentv.data.model.Recording
@@ -66,6 +67,9 @@ private const val CATEGORY_ON =
 interface SourceDao {
     @Query("SELECT * FROM sources ORDER BY id")
     fun observeAll(): Flow<List<Source>>
+
+    @Query("SELECT * FROM sources ORDER BY id")
+    suspend fun all(): List<Source>
 
     /**
      * Whether Live TV has anything to do here. Not when all there is to watch comes from media
@@ -1419,6 +1423,18 @@ interface PlaybackPositionDao {
     @Query("DELETE FROM playback_positions WHERE profileId = :profileId AND mediaKey = :key")
     suspend fun delete(profileId: Long, key: String)
 
+    @Query("DELETE FROM playback_positions WHERE profileId = :profileId AND mediaKey IN (:keys) AND updatedAtMillis <= :cutoff")
+    suspend fun deleteAllThrough(profileId: Long, keys: List<String>, cutoff: Long)
+
+    @Query("DELETE FROM playback_positions WHERE profileId = :profileId AND updatedAtMillis <= :cutoff")
+    suspend fun deleteForProfileThrough(profileId: Long, cutoff: Long)
+
+    @Query("""
+        DELETE FROM playback_positions WHERE profileId = :profileId AND updatedAtMillis <= :cutoff
+        AND mediaKey IN (SELECT 'ep:' || id FROM episodes WHERE sourceId = :sourceId AND seriesId = :seriesId)
+    """)
+    suspend fun deleteForSeriesThrough(profileId: Long, sourceId: Long, seriesId: String, cutoff: Long)
+
     @Query("DELETE FROM playback_positions WHERE profileId = :profileId AND mediaKey IN (:keys)")
     suspend fun deleteAll(profileId: Long, keys: List<String>)
 
@@ -1447,6 +1463,48 @@ interface PlaybackPositionDao {
 
         @Query("DELETE FROM playback_positions WHERE profileId = :profileId")
         suspend fun deleteForProfile(profileId: Long)
+}
+
+/** Google Drive history deletion journal; callers merge inside Room transactions. */
+@Dao
+interface DriveHistoryRemovalDao {
+    @Query("SELECT * FROM drive_history_removals WHERE profileId = :profileId AND slotId = :slotId")
+    suspend fun forSlot(profileId: Long, slotId: String): List<DriveHistoryRemoval>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM drive_history_removals WHERE profileId = :profileId AND slotId = :slotId AND pending = 1)")
+    suspend fun hasPending(profileId: Long, slotId: String): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM drive_history_removals WHERE profileId = :profileId AND slotId = :slotId)")
+    suspend fun hasAny(profileId: Long, slotId: String): Boolean
+
+    @Query("""
+        SELECT MAX(updatedAtMillis) FROM drive_history_removals
+        WHERE profileId = :profileId AND slotId = :slotId AND
+          (kind = 'all' OR (kind = :kind AND `key` = :key) OR (kind = 'series' AND `key` = :seriesKey))
+    """)
+    suspend fun barrier(profileId: Long, slotId: String, kind: String, key: String?, seriesKey: String?): Long?
+
+    @Upsert
+    suspend fun upsertAll(rows: List<DriveHistoryRemoval>)
+
+    @Query("""
+        UPDATE drive_history_removals SET pending = 0
+        WHERE profileId = :profileId AND slotId = :slotId AND kind = :kind AND `key` = :key
+          AND updatedAtMillis = :updatedAtMillis
+    """)
+    suspend fun acknowledge(profileId: Long, slotId: String, kind: String, key: String, updatedAtMillis: Long)
+
+    @Query("""
+        DELETE FROM drive_history_removals
+        WHERE profileId = :profileId AND slotId = :slotId AND kind != 'all' AND updatedAtMillis <= :cutoff
+    """)
+    suspend fun pruneCovered(profileId: Long, slotId: String, cutoff: Long)
+
+    @Query("DELETE FROM drive_history_removals WHERE profileId = :profileId")
+    suspend fun forgetProfile(profileId: Long)
+
+    @Query("DELETE FROM drive_history_removals WHERE profileId = :profileId AND slotId != :slotId")
+    suspend fun forgetOtherSlots(profileId: Long, slotId: String)
 }
 
 /** Skip-intro times. See [SkipMarker] for what a scope is. */

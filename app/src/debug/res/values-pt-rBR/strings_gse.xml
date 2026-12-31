@@ -87,7 +87,7 @@
     <string name="gse_link_not_verified">Vínculo do perfil salvo — verificação pendente</string>
     <string name="gse_selected">Sincronização automática ativa</string>
     <string name="gse_not_selected">Sincronização com Google Drive desativada neste perfil</string>
-    <string name="gse_preview_only">Filmes e episódios: prevalece a atualização mais recente. Remoções do histórico ainda não são sincronizadas.</string>
+    <string name="gse_preview_only">Filmes e episódios: prevalece a atualização mais recente. Remoções do histórico são sincronizadas; os favoritos não são afetados.</string>
     <string name="gse_enable">Ativar sincronização com Google Drive</string>
     <string name="gse_disable">Desativar sincronização</string>
     <string name="gse_unlink">Desvincular perfil</string>
@@ -128,4 +128,9 @@
     <string name="gse_auto_last">Última sincronização bem-sucedida: %1$s %2$s</string>
     <string name="gse_auto_reconnect">É necessário autorizar o Google novamente. Reconecte nestas configurações; nenhuma tela de consentimento foi aberta automaticamente.</string>
     <string name="gse_auto_pending_failed">Não foi possível verificar a gravação pendente local. Seu histórico local foi mantido. Tente Sincronizar agora.</string>
+    <string name="gse_clear_history_cloud_confirm">Isso removerá todos os filmes e séries do histórico de reprodução deste perfil, inclusive nos dispositivos vinculados ao mesmo perfil no Google Drive. Os favoritos não serão afetados. Esta ação não pode ser desfeita.</string>
+    <string name="gse_removal_failed">Não foi possível concluir a remoção do histórico. Tente novamente.</string>
+    <string name="gse_removal_partial">Removido localmente. Não foi possível identificar todos os episódios ou cópias para sincronização.</string>
+    <string name="gse_removal_read_count">Marcadores de remoção lidos: %1$d. Posições removidas do histórico local: %2$d.</string>
+    <string name="gse_removal_write_count">Marcadores de remoção verificados no arquivo deste dispositivo: %1$d.</string>
 </resources>

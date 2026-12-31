@@ -87,7 +87,7 @@
     <string name="gse_link_not_verified">Saved profile link — verification pending</string>
     <string name="gse_selected">Automatic synchronization active</string>
     <string name="gse_not_selected">Google Drive synchronization disabled for this profile</string>
-    <string name="gse_preview_only">Movies and episodes: the most recent update wins. History removals are not synchronized yet.</string>
+    <string name="gse_preview_only">Movies and episodes: the most recent update wins. History removals are synchronized; favourites are not affected.</string>
     <string name="gse_enable">Enable Google Drive sync</string>
     <string name="gse_disable">Disable synchronization</string>
     <string name="gse_unlink">Unlink profile</string>
@@ -128,4 +128,9 @@
     <string name="gse_auto_last">Last successful synchronization: %1$s %2$s</string>
     <string name="gse_auto_reconnect">Google authorization is needed. Connect again in these settings; no consent window was opened automatically.</string>
     <string name="gse_auto_pending_failed">Could not verify the local pending upload. Your local playback history is retained. Try Sync now.</string>
+    <string name="gse_clear_history_cloud_confirm">This removes all movies and shows from the playback history of this profile, including on devices linked to the same Google Drive profile. Favourites are not affected. This action cannot be undone.</string>
+    <string name="gse_removal_failed">Could not complete the history removal. Try again.</string>
+    <string name="gse_removal_partial">Removed locally. Not all episodes or copies could be identified for synchronization.</string>
+    <string name="gse_removal_read_count">Removal markers read: %1$d. Local history positions removed: %2$d.</string>
+    <string name="gse_removal_write_count">Verified removal markers in this device file: %1$d.</string>
 </resources>

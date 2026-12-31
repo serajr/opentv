@@ -5,6 +5,7 @@
  */
 package app.opentv.ui.vod
 
+import app.opentv.sync.GoogleDriveHistoryChanges
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -456,6 +457,9 @@ fun VodPlayerScreen(
         suspend fun commit() {
             val stored = graph.database.withTransaction {
                 if (graph.profiles.all().none { it.id == position.profileId }) return@withTransaction false
+                if (!GoogleDriveHistoryChanges.allowsPosition(appContext, position)) {
+                    return@withTransaction false
+                }
                 val previous = graph.playbackPositions.get(position.profileId, position.mediaKey)
                 if (previous != null && previous.updatedAtMillis > position.updatedAtMillis) {
                     return@withTransaction false

@@ -23,6 +23,7 @@ import app.opentv.data.model.Episode
 import app.opentv.data.model.LiveStreamFormat
 import app.opentv.data.model.Movie
 import app.opentv.data.model.PlaybackPosition
+import app.opentv.data.model.DriveHistoryRemoval
 import app.opentv.data.model.Profile
 import app.opentv.data.model.Programme
 import app.opentv.data.model.Recording
@@ -72,7 +73,7 @@ class Converters {
  * The schema version, in one place: the annotation below uses it, and the migration tests
  * migrate *to* it, so a version bump that forgets the tests cannot pass quietly.
  */
-const val DATABASE_VERSION = 19
+const val DATABASE_VERSION = 20
 
 @Database(
     entities = [
@@ -87,6 +88,7 @@ const val DATABASE_VERSION = 19
         Series::class,
         Episode::class,
         PlaybackPosition::class,
+        DriveHistoryRemoval::class,
         Profile::class,
         Recording::class,
         SeriesRule::class,
@@ -108,6 +110,7 @@ abstract class OpenTvDatabase : RoomDatabase() {
     abstract fun series(): SeriesDao
     abstract fun episodes(): EpisodeDao
     abstract fun positions(): PlaybackPositionDao
+    abstract fun driveHistoryRemovals(): DriveHistoryRemovalDao
     abstract fun profiles(): ProfileDao
     abstract fun recordings(): RecordingDao
     abstract fun seriesRules(): SeriesRuleDao
@@ -423,6 +426,20 @@ abstract class OpenTvDatabase : RoomDatabase() {
             }
         }
 
+        /** v19 → v20: explicit Drive removal journal. No existing row is changed. */
+        internal val MIGRATION_19_20 = object : Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `drive_history_removals` (" +
+                        "`profileId` INTEGER NOT NULL, `slotId` TEXT NOT NULL, " +
+                        "`kind` TEXT NOT NULL, `key` TEXT NOT NULL, " +
+                        "`updatedAtMillis` INTEGER NOT NULL, `pending` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`profileId`, `slotId`, `kind`, `key`), " +
+                        "FOREIGN KEY(`profileId`) REFERENCES `profiles`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)",
+                )
+            }
+        }
+
         fun build(context: Context): OpenTvDatabase =
             Room.databaseBuilder(context, OpenTvDatabase::class.java, "opentv.db")
                 // WAL keeps guide writes from blocking guide reads, so a background EPG
@@ -432,7 +449,7 @@ abstract class OpenTvDatabase : RoomDatabase() {
                     MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7,
                     MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12,
                     MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16,
-                    MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19,
+                    MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20,
                 )
                 /*
                                   * Migration policy: every schema change ships a Migration (see the chain

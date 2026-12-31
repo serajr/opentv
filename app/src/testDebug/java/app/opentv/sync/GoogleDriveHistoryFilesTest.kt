@@ -158,6 +158,39 @@ class GoogleDriveHistoryFilesTest {
         assertEquals(1, drive.writes)
     }
 
+    @Test fun removalOnlySnapshotSuppressesOldPeerAndAllowsReplay() = runBlocking {
+        val drive = Drive()
+        drive.seed("peer-file", peer, listOf(film))
+        val peerBytes = drive.records.getValue("peer-file").payload
+        val files = drive.open()
+        val removal = GoogleDriveHistoryData.Removal("movie", film.key, film.updatedAtMillis + 1)
+        assertTrue(files.publish(own, emptyList(), listOf(removal)).changed)
+        assertEquals(1, drive.writes)
+        assertEquals(peerBytes, drive.records.getValue("peer-file").payload)
+        var result = files.readAll()
+        assertEquals(listOf(removal), result.removals)
+        assertTrue(result.entries.all { GoogleDriveHistoryData.RemovalIndex(result.removals).blocks(it) })
+        assertFalse(files.publish(own, listOf(film), listOf(removal)).changed)
+        val replay = film.copy(updatedAtMillis = film.updatedAtMillis + 2, positionMillis = 2_000)
+        assertTrue(files.publish(own, listOf(replay)).changed)
+        result = files.readAll()
+        assertEquals(listOf(replay), result.entries)
+        assertFalse(GoogleDriveHistoryData.RemovalIndex(result.removals).blocks(replay))
+        assertEquals(peerBytes, drive.records.getValue("peer-file").payload)
+    }
+
+    @Test fun readbackFailureDoesNotAcknowledgeRemovalOnlyWrite() = runBlocking {
+        val drive = Drive()
+        drive.badReadback = true
+        val marker = GoogleDriveHistoryData.Removal("all", "", film.updatedAtMillis)
+        try {
+            drive.open().publish(own, emptyList(), listOf(marker))
+            fail("Invalid readback must fail")
+        } catch (e: GoogleDriveAuthorizationProbe.Failure) {
+            assertEquals(R.string.gse_history_invalid, e.reason)
+        }
+    }
+
     @Test fun emptyAndDuplicateHistoriesNeverTriggerAWrite() = runBlocking {
         val drive = Drive()
         val files = drive.open()

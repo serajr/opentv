@@ -100,6 +100,7 @@ import app.opentv.data.model.Channel
 import app.opentv.data.model.Movie
 import app.opentv.data.model.Recording
 import app.opentv.data.model.Series
+import app.opentv.sync.googleDriveHistoryReadMessage
 import app.opentv.ui.channels.HomeScreen
 import app.opentv.ui.downloads.LibraryScreen
 import app.opentv.ui.radio.RadioBar
@@ -261,9 +262,11 @@ fun MainScreen(
 
     // Only actual selections on the visible home destination request history refreshes.
     // D-pad focus, live TV, radio and library navigation do not trigger Drive access.
+    val historyTabVisible = isCurrentDestination && tab in visibleTabs &&
+        (tab == Tab.MY_VIEW || tab == Tab.MOVIES || tab == Tab.SHOWS)
+    val activeProfileId by settings.activeProfileId.collectAsState()
     LaunchedEffect(isCurrentDestination, tab, visibleTabs) {
-        if (isCurrentDestination && tab in visibleTabs &&
-            (tab == Tab.MY_VIEW || tab == Tab.MOVIES || tab == Tab.SHOWS)) {
+        if (historyTabVisible) {
             app.opentv.sync.GoogleDriveAutoSync.tab(context.applicationContext)
         }
     }
@@ -371,7 +374,7 @@ fun MainScreen(
             )
             Box(Modifier.weight(1f).fillMaxWidth()) { tabContent() }
             radioBar()
-            StatusBar()
+            StatusBar(activeProfileId, historyTabVisible)
             CompactTabBar(tabs = visibleTabs, current = tab, onSelect = { tab = it })
         }
         return
@@ -407,7 +410,7 @@ fun MainScreen(
             radioBar()
         }
       }
-      StatusBar()
+      StatusBar(activeProfileId, historyTabVisible)
     }
     }
 }
@@ -418,11 +421,14 @@ fun MainScreen(
  * in progress, not a frozen screen. Invisible when there's nothing to report.
  */
 @Composable
-private fun StatusBar() {
+private fun StatusBar(profileId: Long, historyTabVisible: Boolean) {
     val message by StatusBus.message.collectAsState()
     val progress by StatusBus.progress.collectAsState()
-    val text = message ?: return
-    val p = progress
+    val driveMessage = googleDriveHistoryReadMessage(profileId, historyTabVisible)
+    // Native catalogue/guide work takes precedence. Drive never mutates StatusBus, and
+    // never inherits its determinate progress while showing its indeterminate message.
+    val text = message ?: driveMessage ?: return
+    val p = if (message != null) progress else null
     Column(
         Modifier
             .fillMaxWidth()

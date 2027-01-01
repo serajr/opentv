@@ -134,4 +134,18 @@
     <string name="gse_removal_read_count">Removal markers read: %1$d. Local history positions removed: %2$d.</string>
     <string name="gse_removal_write_count">Verified removal markers in this device file: %1$d.</string>
     <string name="gse_history_updating">Updating with Google Drive…</string>
+    <string name="gse_settings_account_title">Google account</string>
+    <string name="gse_settings_linked_profile">Linked cloud profile</string>
+    <string name="gse_settings_auto_title">Automatic synchronization</string>
+    <string name="gse_settings_auto_on">On</string>
+    <string name="gse_settings_auto_off">Off</string>
+    <string name="gse_settings_sync_off">Automatic synchronization is off</string>
+    <string name="gse_settings_verify_to_enable">Verify or reconnect the saved link to enable synchronization.</string>
+    <string name="gse_settings_details">Synchronization details</string>
+    <string name="gse_settings_manage">Manage link</string>
+    <string name="gse_settings_expanded">Expanded</string>
+    <string name="gse_settings_collapsed">Collapsed</string>
+    <string name="gse_settings_no_results">No synchronization results yet for this session.</string>
+    <string name="gse_settings_network_failed_linked">Could not reach Google. Check your connection. Your saved link is retained.</string>
+    <string name="gse_settings_unexpected_failed_linked">Could not complete the operation. Retry in these settings.</string>
 </resources>

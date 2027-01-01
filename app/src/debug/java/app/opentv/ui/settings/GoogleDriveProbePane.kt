@@ -26,11 +26,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -50,6 +61,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -63,6 +76,7 @@ import app.opentv.sync.GoogleDriveAutoSync
 import app.opentv.sync.GoogleDriveProfileLinkStore
 import app.opentv.sync.GoogleDriveProfileSlots
 import app.opentv.ui.ChoiceChip
+import app.opentv.ui.OnOffSwitch
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
@@ -493,37 +507,82 @@ private fun ProfileAuthorizationProbe(
 
     val connected = session
     val saved = link
+    // ProfileAuthorizationProbe is keyed by the local profile; a new cloud binding
+    // also starts with both sections collapsed. No diagnostic state is persisted.
+    var detailsExpanded by remember(saved?.slot?.id) { mutableStateOf(false) }
+    var manageExpanded by remember(saved?.slot?.id) { mutableStateOf(false) }
+    val failure = state as? PaneState.Failed
+    val status = autoStatus
+
     Card(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
         Column(
             Modifier.padding(if (waitingForTv) 16.dp else 20.dp),
             verticalArrangement = Arrangement.spacedBy(if (waitingForTv) 8.dp else 12.dp),
         ) {
             Text(stringResource(R.string.gse_title), style = MaterialTheme.typography.titleMedium)
-            Text(stringResource(R.string.gse_profile, profileName), style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.gse_profile, profileName), style = MaterialTheme.typography.bodyMedium)
 
             if (waitingForTv) {
+                // Keep QR/device authorization and its cancel action unchanged.
                 TvAuthorizationInstructions((state as PaneState.TvCode).prompt)
+                OutlinedButton(onClick = {
+                    if (state !is PaneState.TvCode) return@OutlinedButton
+                    operation?.cancel()
+                    session = null
+                    update(PaneState.Idle)
+                }) { Text(stringResource(R.string.common_cancel)) }
             } else {
-                if (connected != null) {
+                if (saved != null) {
+                    DriveSettingsField(
+                        R.string.gse_settings_account_title,
+                        connected?.account?.label ?: saved.accountLabel,
+                    )
+                    DriveSettingsField(R.string.gse_settings_linked_profile, saved.slot.label)
+                    Text(
+                        stringResource(if (verifiedLink) R.string.gse_link_verified else R.string.gse_link_not_verified),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (verifiedLink) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(stringResource(R.string.gse_settings_auto_title),
+                                style = MaterialTheme.typography.titleSmall)
+                            Text(stringResource(if (saved.enabled) R.string.gse_settings_auto_on else R.string.gse_settings_auto_off),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        // The exact native switch used by NasPane. Turning OFF is allowed
+                        // even offline. Turning ON still requires the verified link/session.
+                        // Keep this native focus target stable during a local save; the
+                        // existing busy/operation guards reject repeated input.
+                        if (saved.enabled || (verifiedLink && connected != null)) {
+                            OnOffSwitch(checked = saved.enabled, onCheckedChange = { enabled ->
+                                if (enabled != saved.enabled && !busy && isCurrentProfile() &&
+                                    (!enabled || (verifiedLink && connected != null))) {
+                                    changeEnabled(enabled)
+                                }
+                            })
+                        } else {
+                            // An unverified, already disabled link cannot be re-enabled.
+                            // A genuinely disabled control, not an interactive no-op.
+                            Switch(checked = false, onCheckedChange = null, enabled = false)
+                        }
+                    }
+                    if (!saved.enabled && (!verifiedLink || connected == null) && !busy) {
+                        Text(stringResource(R.string.gse_settings_verify_to_enable),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    HorizontalDivider()
+                } else if (connected != null) {
                     Text(stringResource(R.string.gse_verified), color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.titleMedium)
-                    Text(stringResource(R.string.gse_account, connected.account.label))
-                } else if (saved != null) {
-                    Text(stringResource(R.string.gse_saved_account, saved.accountLabel))
-                } else if (!busy) {
-                    Text(stringResource(if (tv) R.string.gse_tv_persistent_description else R.string.gse_description),
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-
-                if (saved != null) {
-                    Text(stringResource(R.string.gse_linked_slot, saved.slot.label),
-                        style = MaterialTheme.typography.titleMedium)
-                    Text(stringResource(if (verifiedLink) R.string.gse_link_verified else R.string.gse_link_not_verified),
-                        color = if (verifiedLink) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(stringResource(if (saved.enabled) R.string.gse_selected else R.string.gse_not_selected))
-                    Text(stringResource(R.string.gse_preview_only), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else if (connected != null) {
+                    DriveSettingsField(R.string.gse_settings_account_title, connected.account.label)
                     Text(stringResource(R.string.gse_select_slot), style = MaterialTheme.typography.bodyMedium)
                     val available = slots
                     if (available != null) {
@@ -536,6 +595,9 @@ private fun ProfileAuthorizationProbe(
                             }
                         }
                     }
+                } else if (!busy) {
+                    Text(stringResource(if (tv) R.string.gse_tv_persistent_description else R.string.gse_description),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
 
                 when (val current = state) {
@@ -549,125 +611,213 @@ private fun ProfileAuthorizationProbe(
                     PaneState.CloudWorking -> Text(stringResource(R.string.gse_slot_working))
                     PaneState.LocalWorking -> Text(stringResource(R.string.gse_link_working))
                     is PaneState.Failed -> {
-                        Text(stringResource(current.reason), color = MaterialTheme.colorScheme.error)
-                        current.code?.let { Text(stringResource(R.string.gse_error_code, it),
-                            style = MaterialTheme.typography.bodySmall) }
-                        current.oauthError?.let { Text(stringResource(R.string.gse_oauth_error, it),
-                            style = MaterialTheme.typography.bodySmall) }
+                        // The creation warning is useful only before a profile is linked.
+                        // All other specific reasons remain visible, including account mismatch.
+                        val reason = if (saved != null) linkedPaneFailureMessage(current.reason) else current.reason
+                        Text(stringResource(reason), color = MaterialTheme.colorScheme.error)
                     }
                     PaneState.Idle, is PaneState.TvCode -> Unit
                 }
-            }
 
-            // The coordinator also owns manual work, so taps cannot race automatic transfers.
-            if (!waitingForTv && saved?.enabled == true) {
-                val status = autoStatus
-                val message = when (status?.phase) {
-                    GoogleDriveAutoSync.Phase.WORKING -> R.string.gse_history_working
-                    GoogleDriveAutoSync.Phase.SUCCESS -> R.string.gse_auto_success
-                    GoogleDriveAutoSync.Phase.RETRY -> R.string.gse_auto_retry
-                    GoogleDriveAutoSync.Phase.ATTENTION -> R.string.gse_auto_attention
-                    GoogleDriveAutoSync.Phase.DEFERRED -> R.string.gse_auto_deferred
-                    else -> R.string.gse_auto_waiting
-                }
-                Text(stringResource(message), color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.bodyMedium)
-                if (status != null && status.lastSuccessMillis > 0L) {
-                    val date = java.util.Date(status.lastSuccessMillis)
-                    val day = android.text.format.DateFormat.getDateFormat(context).format(date)
-                    val time = android.text.format.DateFormat.getTimeFormat(context).format(date)
-                    Text(stringResource(R.string.gse_auto_last, day, time),
-                        style = MaterialTheme.typography.bodySmall)
-                }
-                if (status?.phase == GoogleDriveAutoSync.Phase.ATTENTION) {
-                    status.reason?.let { Text(stringResource(it), style = MaterialTheme.typography.bodySmall) }
-                }
-                // Keep concise diagnostic counts during validation of this experimental build.
-                status?.read?.let { result ->
-                    Text(if (result.files == 0) stringResource(R.string.gse_history_empty) else
-                        stringResource(R.string.gse_history_read_done, result.files, result.positions,
-                            result.applied, result.skipped, result.seriesRequested),
-                        style = MaterialTheme.typography.bodySmall)
-                    if (result.removals > 0 || result.removed > 0) {
-                        Text(stringResource(R.string.gse_removal_read_count, result.removals, result.removed),
+                if (saved != null) {
+                    val phase = status?.phase
+                    val message = when {
+                        !saved.enabled -> R.string.gse_settings_sync_off
+                        phase == GoogleDriveAutoSync.Phase.WORKING -> R.string.gse_history_working
+                        phase == GoogleDriveAutoSync.Phase.RETRY -> R.string.gse_auto_retry
+                        phase == GoogleDriveAutoSync.Phase.ATTENTION -> R.string.gse_auto_attention
+                        phase == GoogleDriveAutoSync.Phase.DEFERRED -> R.string.gse_auto_deferred
+                        // Do not present an old success as present connectivity while
+                        // settings is reporting a failed/pending authorization check.
+                        phase == GoogleDriveAutoSync.Phase.SUCCESS && verifiedLink && connected != null &&
+                            failure == null && state !is PaneState.NeedsConsent -> R.string.gse_auto_success
+                        else -> R.string.gse_auto_waiting
+                    }
+                    val attention = message == R.string.gse_auto_attention || message == R.string.gse_auto_retry
+                    val tint = when {
+                        message == R.string.gse_auto_attention -> MaterialTheme.colorScheme.error
+                        message == R.string.gse_settings_sync_off -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> MaterialTheme.colorScheme.primary
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (message == R.string.gse_history_working) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(when {
+                                message == R.string.gse_auto_success -> Icons.Filled.CheckCircle
+                                attention -> Icons.Filled.Warning
+                                else -> Icons.Filled.Info
+                            }, contentDescription = null, modifier = Modifier.size(18.dp), tint = tint)
+                        }
+                        Text(stringResource(message), modifier = Modifier.weight(1f), color = tint,
+                            style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (status != null && status.lastSuccessMillis > 0L) {
+                        val date = java.util.Date(status.lastSuccessMillis)
+                        val day = android.text.format.DateFormat.getDateFormat(context).format(date)
+                        val time = android.text.format.DateFormat.getTimeFormat(context).format(date)
+                        Text(stringResource(R.string.gse_auto_last, day, time),
                             style = MaterialTheme.typography.bodySmall)
                     }
-                }
-                status?.write?.let { result ->
-                    Text(stringResource(if (result.changed) R.string.gse_history_write_done
-                        else R.string.gse_history_unchanged, result.positions, result.skipped),
-                        style = MaterialTheme.typography.bodySmall)
-                    if (result.removals > 0) {
-                        Text(stringResource(R.string.gse_removal_write_count, result.removals),
-                            style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                if (connected != null && verifiedLink) {
-                    Button(enabled = !busy && status?.phase != GoogleDriveAutoSync.Phase.WORKING,
-                        onClick = { syncNow() }) {
-                        Text(stringResource(R.string.gse_auto_now))
-                    }
-                }
-            }
-
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (connected == null) {
-                    if (!waitingForTv) {
-                        Button(enabled = !busy && loaded, onClick = { connect() }) {
-                            Text(stringResource(if (saved != null || state is PaneState.Failed)
-                                R.string.gse_reconnect else R.string.gse_connect))
+                    if (saved.enabled && phase == GoogleDriveAutoSync.Phase.ATTENTION) {
+                        status?.reason?.let {
+                            val reason = linkedPaneFailureMessage(it)
+                            if (reason != message && reason != failure?.let { failed -> linkedPaneFailureMessage(failed.reason) }) {
+                                Text(stringResource(reason), style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error)
+                            }
                         }
                     }
-                } else if (saved == null) {
-                    val proposed = GoogleDriveProfileSlots.proposedLabel(profileName)
-                    Button(enabled = !busy && slots != null && GoogleDriveProfileSlots.validLabel(proposed),
-                        onClick = { confirmation = Confirmation.Create(proposed) }) {
-                        Text(stringResource(R.string.gse_create_slot))
-                    }
-                    OutlinedButton(enabled = !busy, onClick = { launchWork(PaneState.CloudWorking) { refreshCloud() } }) {
-                        Text(stringResource(R.string.gse_reload_slots))
-                    }
-                } else {
-                    Button(enabled = !busy && (saved.enabled || verifiedLink),
-                        onClick = { changeEnabled(!saved.enabled) }) {
-                        Text(stringResource(if (saved.enabled) R.string.gse_disable else R.string.gse_enable))
-                    }
-                    if (!verifiedLink) {
-                        OutlinedButton(enabled = !busy, onClick = { launchWork(PaneState.CloudWorking) { refreshCloud() } }) {
-                            Text(stringResource(R.string.gse_verify_link))
+                    // Keep the button visible, but preserve the 09-T1 eligibility
+                    // rule: no manual transfer if disabled, unverified or disconnected.
+                    Button(
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = saved.enabled && !busy && connected != null && verifiedLink &&
+                            phase != GoogleDriveAutoSync.Phase.WORKING,
+                        onClick = { syncNow() },
+                    ) { Text(stringResource(R.string.gse_auto_now)) }
+                }
+
+                // Primary recovery and first-time setup actions stay visible.
+                if (connected == null || saved == null ||
+                    (!busy && saved.enabled && status?.phase == GoogleDriveAutoSync.Phase.ATTENTION)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (connected == null) {
+                            Button(enabled = !busy && loaded, onClick = { connect() }) {
+                                Text(stringResource(if (saved != null || state is PaneState.Failed)
+                                    R.string.gse_reconnect else R.string.gse_connect))
+                            }
+                        } else if (saved == null) {
+                            val proposed = GoogleDriveProfileSlots.proposedLabel(profileName)
+                            Button(enabled = !busy && slots != null && GoogleDriveProfileSlots.validLabel(proposed),
+                                onClick = { confirmation = Confirmation.Create(proposed) }) {
+                                Text(stringResource(R.string.gse_create_slot))
+                            }
+                            OutlinedButton(enabled = !busy, onClick = { launchWork(PaneState.CloudWorking) { refreshCloud() } }) {
+                                Text(stringResource(R.string.gse_reload_slots))
+                            }
+                        } else if (!busy && saved.enabled && status?.phase == GoogleDriveAutoSync.Phase.ATTENTION) {
+                            OutlinedButton(onClick = { connect() }) { Text(stringResource(R.string.gse_reconnect)) }
                         }
                     }
                 }
 
-                // A preference can always be turned off locally, even when Google is unavailable.
-                if (!busy && connected == null && saved?.enabled == true) {
-                    OutlinedButton(onClick = { changeEnabled(false) }) { Text(stringResource(R.string.gse_disable)) }
-                }
-                if (waitingForTv) {
-                    OutlinedButton(onClick = {
-                        if (state !is PaneState.TvCode) return@OutlinedButton
-                        operation?.cancel()
-                        session = null
-                        update(PaneState.Idle)
-                    }) { Text(stringResource(R.string.common_cancel)) }
-                }
-                if (!busy && saved?.enabled == true && autoStatus?.phase == GoogleDriveAutoSync.Phase.ATTENTION &&
-                    connected != null) {
-                    OutlinedButton(onClick = { connect() }) { Text(stringResource(R.string.gse_reconnect)) }
-                }
-                if (!busy && saved != null) {
-                    OutlinedButton(onClick = { confirmation = Confirmation.Unlink }) {
-                        Text(stringResource(R.string.gse_unlink))
+                // Diagnostics are kept verbatim (including removal counts), collapsed
+                // by default. Recovery messages are not hidden behind this control.
+                if (saved != null || failure?.code != null || failure?.oauthError != null) {
+                    HorizontalDivider()
+                    DriveSettingsSectionButton(
+                        R.string.gse_settings_details, detailsExpanded,
+                        management = false, onClick = { detailsExpanded = !detailsExpanded },
+                    )
+                    if (detailsExpanded) {
+                        if (saved != null) {
+                            Text(stringResource(R.string.gse_preview_only), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (saved != null && status?.read == null && status?.write == null) {
+                            Text(stringResource(R.string.gse_settings_no_results), style = MaterialTheme.typography.bodySmall)
+                        }
+                        status?.read?.let { result ->
+                            Text(if (result.files == 0) stringResource(R.string.gse_history_empty) else
+                                stringResource(R.string.gse_history_read_done, result.files, result.positions,
+                                    result.applied, result.skipped, result.seriesRequested),
+                                style = MaterialTheme.typography.bodySmall)
+                            if (result.removals > 0 || result.removed > 0) {
+                                Text(stringResource(R.string.gse_removal_read_count, result.removals, result.removed),
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        status?.write?.let { result ->
+                            Text(stringResource(if (result.changed) R.string.gse_history_write_done
+                                else R.string.gse_history_unchanged, result.positions, result.skipped),
+                                style = MaterialTheme.typography.bodySmall)
+                            if (result.removals > 0) {
+                                Text(stringResource(R.string.gse_removal_write_count, result.removals),
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        if (status != null && status.phase == GoogleDriveAutoSync.Phase.RETRY) {
+                            status.reason?.takeIf { it != R.string.gse_auto_retry }?.let {
+                                Text(stringResource(linkedPaneFailureMessage(it)), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        failure?.code?.let { Text(stringResource(R.string.gse_error_code, it),
+                            style = MaterialTheme.typography.bodySmall) }
+                        failure?.oauthError?.let { Text(stringResource(R.string.gse_oauth_error, it),
+                            style = MaterialTheme.typography.bodySmall) }
                     }
                 }
-                if (!busy && (connected != null || saved != null || state is PaneState.Failed)) {
-                    OutlinedButton(onClick = { confirmation = Confirmation.Disconnect }) {
-                        Text(stringResource(R.string.gse_disconnect))
+
+                // No unrelated actions for an unlinked, never-connected profile.
+                // Check, unlink and disconnect retain their original handlers and dialogs.
+                if (saved != null || connected != null || failure != null) {
+                    HorizontalDivider()
+                    DriveSettingsSectionButton(
+                        R.string.gse_settings_manage, manageExpanded,
+                        management = true, onClick = { manageExpanded = !manageExpanded },
+                    )
+                    if (manageExpanded) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (saved != null && connected != null && !verifiedLink) {
+                                OutlinedButton(enabled = !busy,
+                                    onClick = { launchWork(PaneState.CloudWorking) { refreshCloud() } }) {
+                                    Text(stringResource(R.string.gse_verify_link))
+                                }
+                            }
+                            if (saved != null) {
+                                OutlinedButton(enabled = !busy, onClick = { confirmation = Confirmation.Unlink }) {
+                                    Text(stringResource(R.string.gse_unlink))
+                                }
+                            }
+                            OutlinedButton(enabled = !busy, onClick = { confirmation = Confirmation.Disconnect }) {
+                                Text(stringResource(R.string.gse_disconnect))
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@StringRes
+private fun linkedPaneFailureMessage(@StringRes reason: Int): Int = when (reason) {
+    R.string.gse_network_failed -> R.string.gse_settings_network_failed_linked
+    R.string.gse_unexpected_failed -> R.string.gse_settings_unexpected_failed_linked
+    else -> reason
+}
+
+@Composable
+private fun DriveSettingsField(@StringRes label: Int, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(stringResource(label), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+@Composable
+private fun DriveSettingsSectionButton(
+    @StringRes title: Int,
+    expanded: Boolean,
+    management: Boolean,
+    onClick: () -> Unit,
+) {
+    val expansion = stringResource(if (expanded) R.string.gse_settings_expanded else R.string.gse_settings_collapsed)
+    // A native focusable button rather than an ad-hoc clickable row. The header
+    // remains composed when expanded/collapsed so D-pad focus can stay on it.
+    OutlinedButton(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().semantics { stateDescription = expansion },
+    ) {
+        Icon(if (management) Icons.Filled.Settings else Icons.Filled.Info,
+            contentDescription = null, modifier = Modifier.size(18.dp))
+        Text(stringResource(title), modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
+        Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+            contentDescription = null, modifier = Modifier.size(20.dp))
     }
 }
 

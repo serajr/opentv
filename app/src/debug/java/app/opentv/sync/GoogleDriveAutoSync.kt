@@ -57,6 +57,19 @@ internal object GoogleDriveAutoSync {
     private val _status = MutableStateFlow<Map<Long, Status>>(emptyMap())
     val status: StateFlow<Map<Long, Status>> = _status.asStateFlow()
 
+    // Read-only UI signal, independent of Phase.WORKING (which also includes uploads,
+    // authorization and write verification). Each read has unique object identity.
+    internal class ReadActivity(val profileId: Long, val startedAtMillis: Long) {
+        fun remainingDelay(nowMillis: Long): Long =
+            (1_000L - (nowMillis - startedAtMillis).coerceAtLeast(0L)).coerceAtLeast(0L)
+
+        fun belongsTo(profileId: Long, historyTabVisible: Boolean): Boolean =
+            historyTabVisible && this.profileId == profileId
+    }
+
+    private val _activeRead = MutableStateFlow<ReadActivity?>(null)
+    val activeRead: StateFlow<ReadActivity?> = _activeRead.asStateFlow()
+
     internal const val READ_INTERVAL_MS = 30_000L
     internal fun retryDelay(failures: Int): Long =
         15_000L * (1L shl (failures - 1).coerceIn(0, 3))
@@ -216,6 +229,7 @@ internal object GoogleDriveAutoSync {
                         read = true; force = true; blocked = false; retryAt = 0L; failures = 0
                         epoch++ // obtain a fresh grant after an explicit user retry
                     }
+                    clearReadFor(profileId)
                 }
                 signals.trySend(Unit)
             } catch (e: CancellationException) {
@@ -245,6 +259,7 @@ internal object GoogleDriveAutoSync {
                 failures = 0; blocked = false; lastReadAttempt = null; readWakeAt = 0L
             }
             _status.value = _status.value - profileId
+            clearReadFor(profileId)
         }
         withContext(Dispatchers.IO) {
             try {
@@ -275,8 +290,14 @@ internal object GoogleDriveAutoSync {
                 epoch++; read = true; force = true; blocked = false; retryAt = 0L; failures = 0
                 readWakeAt = 0L
             }
+            clearReadFor(profileId)
         }
         signals.trySend(Unit)
+    }
+
+    // Called under lock when the binding/request generation is invalidated.
+    private fun clearReadFor(profileId: Long) {
+        if (_activeRead.value?.profileId == profileId) _activeRead.value = null
     }
 
     private fun update(id: Long, epoch: Long, slot: String, transform: (Status) -> Status) {
@@ -369,8 +390,21 @@ internal object GoogleDriveAutoSync {
             }
             if (plan.read) {
                 guard(read = true)
-                val result = GoogleDriveHistorySync.run(app, id, link, session,
-                    GoogleDriveHistorySync.Action.READ, extraGuard = { guard(read = true) })
+                val activity = ReadActivity(id, SystemClock.elapsedRealtime())
+                synchronized(lock) {
+                    if (state(id).epoch == plan.epoch && foreground && vods.isEmpty() &&
+                        graph.settings.activeProfileId.value == id) {
+                        _activeRead.value = activity
+                    }
+                }
+                val result = try {
+                    GoogleDriveHistorySync.run(app, id, link, session,
+                        GoogleDriveHistorySync.Action.READ, extraGuard = { guard(read = true) })
+                } finally {
+                    synchronized(lock) {
+                        if (_activeRead.value === activity) _activeRead.value = null
+                    }
+                }
                 pullRemaining = false
                 update(id, plan.epoch, slot) { it.copy(read = result, lastSuccessMillis = System.currentTimeMillis()) }
             }

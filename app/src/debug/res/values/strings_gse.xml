@@ -133,4 +133,5 @@
     <string name="gse_removal_partial">Removed locally. Not all episodes or copies could be identified for synchronization.</string>
     <string name="gse_removal_read_count">Removal markers read: %1$d. Local history positions removed: %2$d.</string>
     <string name="gse_removal_write_count">Verified removal markers in this device file: %1$d.</string>
+    <string name="gse_history_updating">Updating with Google Drive…</string>
 </resources>

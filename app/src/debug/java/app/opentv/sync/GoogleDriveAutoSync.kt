@@ -52,7 +52,10 @@ internal object GoogleDriveAutoSync {
         val read: GoogleDriveHistorySync.Result? = null,
         val write: GoogleDriveHistorySync.Result? = null,
         val reason: Int? = null,
-    )
+    ) {
+        // Changing the preference cancels work, not the last verified results.
+        fun afterPreferenceChange(): Status = copy(phase = Phase.IDLE, reason = null)
+    }
 
     private val _status = MutableStateFlow<Map<Long, Status>>(emptyMap())
     val status: StateFlow<Map<Long, Status>> = _status.asStateFlow()
@@ -80,7 +83,14 @@ internal object GoogleDriveAutoSync {
     private var initialized = false
     private var foreground = false
     private val vods = HashSet<Any>()
+    // A disabled-link request exists only in memory, for a single explicit tap.
+    // Its identity and epoch are checked alongside the persisted binding.
+    internal class ManualRequest(val link: GoogleDriveProfileLinkStore.Link, val epoch: Long) {
+        fun matches(saved: GoogleDriveProfileLinkStore.Link, currentEpoch: Long): Boolean =
+            !saved.enabled && link == saved && epoch == currentEpoch
+    }
     private class Request {
+        var manual: ManualRequest? = null
         var read = false
         var force = false
         var epoch = 0L
@@ -112,6 +122,9 @@ internal object GoogleDriveAutoSync {
         scope.launch {
             graph.settings.activeProfileId.collect { id ->
                 synchronized(lock) {
+                    // A manual-only request must never wait for a different profile
+                    // to be selected again.
+                    requests.keys.filter { it != id }.forEach { cancelManualLocked(it) }
                     if (foreground) {
                         state(id).read = true
                         state(id).blocked = false
@@ -146,7 +159,10 @@ internal object GoogleDriveAutoSync {
     }
 
     fun background(context: Context) {
-        synchronized(lock) { foreground = false }
+        synchronized(lock) {
+            foreground = false
+            requests.keys.toList().forEach { cancelManualLocked(it) }
+        }
     }
 
     fun tab(context: Context) {
@@ -169,7 +185,10 @@ internal object GoogleDriveAutoSync {
 
     fun vodEntered(context: Context, token: Any) {
         startup(context)
-        synchronized(lock) { vods.add(token) }
+        synchronized(lock) {
+            vods.add(token)
+            requests.keys.toList().forEach { cancelManualLocked(it) }
+        }
     }
 
     fun vodExited(context: Context, token: Any) {
@@ -187,11 +206,11 @@ internal object GoogleDriveAutoSync {
         withContext(Dispatchers.IO) {
             try {
                 val link = GoogleDriveProfileLinkStore.read(app, profileId) ?: return@withContext
-                if (!link.enabled || GoogleDriveProfileLinkStore.isRetired(profileId)) return@withContext
+                if (GoogleDriveProfileLinkStore.isRetired(profileId)) return@withContext
                 // The marker is bound to the slot and a generation; a newer commit during upload
                 // never gets cleared by the older upload's readback.
                 Pending.write(app, profileId, link.slot.id)
-                signals.trySend(Unit)
+                if (link.enabled) signals.trySend(Unit)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -216,16 +235,48 @@ internal object GoogleDriveAutoSync {
     }
 
     /** Explicit user action: publish then pull, serialized with automatic work. */
-    fun syncNow(context: Context, profileId: Long) {
+    fun syncNow(context: Context, profileId: Long, expected: GoogleDriveProfileLinkStore.Link) {
         val app = context.applicationContext
         startup(app)
+        val graph = ServiceLocator.get(app)
+        if (!expected.enabled) {
+            // Capture the explicit tap before returning to the UI. The worker
+            // re-reads the saved link and rejects a changed binding or expired request.
+            // Nothing can be queued by a delayed IO coroutine after backgrounding.
+            synchronized(lock) {
+                val r = state(profileId)
+                if (r.manual != null || graph.settings.activeProfileId.value != profileId ||
+                    GoogleDriveProfileLinkStore.isRetired(profileId)) return@synchronized
+                if (!foreground || vods.isNotEmpty()) {
+                    update(profileId, r.epoch, expected.slot.id) {
+                        it.copy(phase = Phase.ATTENTION, reason = R.string.gse_manual_interrupted)
+                    }
+                    return@synchronized
+                }
+                r.epoch++
+                r.read = false
+                r.force = false
+                r.manual = ManualRequest(expected, r.epoch)
+                clearReadFor(profileId)
+                update(profileId, r.epoch, expected.slot.id) {
+                    it.copy(phase = Phase.WORKING, reason = null)
+                }
+            }
+            signals.trySend(Unit)
+            return
+        }
+        val clickEpoch = synchronized(lock) { state(profileId).epoch }
         scope.launch {
             try {
                 val link = GoogleDriveProfileLinkStore.read(app, profileId) ?: return@launch
-                if (!link.enabled || ServiceLocator.get(app).settings.activeProfileId.value != profileId) return@launch
+                if (!link.enabled || link != expected || graph.settings.activeProfileId.value != profileId ||
+                    GoogleDriveProfileLinkStore.isRetired(profileId)) return@launch
+                if (synchronized(lock) { state(profileId).epoch != clickEpoch }) return@launch
                 Pending.write(app, profileId, link.slot.id)
                 synchronized(lock) {
-                    state(profileId).apply {
+                    val r = state(profileId)
+                    if (r.epoch != clickEpoch || graph.settings.activeProfileId.value != profileId) return@synchronized
+                    r.apply {
                         read = true; force = true; blocked = false; retryAt = 0L; failures = 0
                         epoch++ // obtain a fresh grant after an explicit user retry
                     }
@@ -239,9 +290,8 @@ internal object GoogleDriveAutoSync {
                 val link = try { GoogleDriveProfileLinkStore.read(app, profileId) }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { null }
-                if (link?.enabled == true) {
-                    val epoch = synchronized(lock) { state(profileId).epoch }
-                    update(profileId, epoch, link.slot.id) {
+                if (link == expected) {
+                    update(profileId, clickEpoch, expected.slot.id) {
                         it.copy(phase = Phase.ATTENTION, reason = R.string.gse_auto_pending_failed)
                     }
                 }
@@ -249,16 +299,30 @@ internal object GoogleDriveAutoSync {
         }
     }
 
+    // Must be called under lock. Do not carry an explicit manual request into a
+    // later foreground/profile/playing session. Completed diagnostics remain.
+    private fun cancelManualLocked(id: Long) {
+        val r = requests[id] ?: return
+        val manual = r.manual ?: return
+        r.manual = null
+        r.epoch++
+        update(id, r.epoch, manual.link.slot.id) {
+            it.copy(phase = Phase.ATTENTION, reason = R.string.gse_manual_interrupted)
+        }
+    }
+
     /** Call after the binding changes, including disable/unlink. No implicit association. */
-    suspend fun linkChanged(context: Context, profileId: Long) {
+    suspend fun linkChanged(context: Context, profileId: Long, preserveSlotId: String? = null) {
         val app = context.applicationContext
         startup(app)
         synchronized(lock) {
             state(profileId).apply {
-                epoch++; read = false; force = false; retryAt = 0L
+                epoch++; read = false; force = false; retryAt = 0L; manual = null
                 failures = 0; blocked = false; lastReadAttempt = null; readWakeAt = 0L
             }
-            _status.value = _status.value - profileId
+            val previous = _status.value[profileId]?.takeIf { it.slotId == preserveSlotId }
+            _status.value = if (previous == null) _status.value - profileId
+                else _status.value + (profileId to previous.afterPreferenceChange())
             clearReadFor(profileId)
         }
         withContext(Dispatchers.IO) {
@@ -267,8 +331,15 @@ internal object GoogleDriveAutoSync {
                 val removals = ServiceLocator.get(app).database.driveHistoryRemovals()
                 if (link == null) removals.forgetProfile(profileId)
                 else removals.forgetOtherSlots(profileId, link.slot.id)
-                if (link?.enabled != true) Pending.clear(app, profileId)
-                else synchronized(lock) {
+                // Keep local commits for a still-linked profile in manual mode.
+                // A different or removed binding must not inherit a pending journal.
+                if (link == null) Pending.clear(app, profileId)
+                else if (preserveSlotId == null) {
+                    Pending.read(app, profileId)?.takeIf { it.slotId != link.slot.id }?.let {
+                        Pending.clearIf(app, profileId, it)
+                    }
+                }
+                if (link?.enabled == true) synchronized(lock) {
                     if (foreground && ServiceLocator.get(app).settings.activeProfileId.value == profileId) {
                         state(profileId).read = true
                     }
@@ -314,11 +385,37 @@ internal object GoogleDriveAutoSync {
 
     private suspend fun runPending(app: Context, graph: ServiceLocator.Graph) {
         val id = graph.settings.activeProfileId.value
-        val link = GoogleDriveProfileLinkStore.read(app, id)
-        if (link?.enabled != true) {
+        val link = try { GoogleDriveProfileLinkStore.read(app, id) }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            synchronized(lock) { cancelManualLocked(id) }
+            throw e
+        }
+        if (link == null) {
             grants.remove(id)
-            synchronized(lock) { state(id).apply { read = false; force = false }; _status.value = _status.value - id }
+            synchronized(lock) {
+                state(id).apply { read = false; force = false; manual = null }
+                _status.value = _status.value - id
+            }
             return
+        }
+        if (!link.enabled) {
+            synchronized(lock) { state(id).apply { read = false; force = false } }
+            grants.remove(id)
+            runManualOnly(app, graph, id, link)
+            return
+        }
+        // A worker may have sampled the old enabled link just before a toggle.
+        // Recheck if an explicit disabled-link request appeared during that read.
+        val manual = synchronized(lock) { state(id).manual }
+        if (manual != null) {
+            if (GoogleDriveProfileLinkStore.read(app, id) != link) {
+                signals.trySend(Unit)
+                return
+            }
+            synchronized(lock) {
+                if (state(id).manual === manual) cancelManualLocked(id)
+            }
         }
         val dirty = try { Pending.read(app, id)?.takeIf { it.slotId == link.slot.id } }
         catch (_: Exception) {
@@ -473,6 +570,89 @@ internal object GoogleDriveAutoSync {
             if (!blocked && synchronized(lock) { foreground }) {
                 scope.launch { delay(wait + 10L); if (synchronized(lock) { foreground }) signals.trySend(Unit) }
             }
+        }
+    }
+
+    /** No automatic fallback, cooldown, backoff, or queued retry in manual-only mode. */
+    private suspend fun runManualOnly(
+        app: Context, graph: ServiceLocator.Graph, id: Long, link: GoogleDriveProfileLinkStore.Link,
+    ) {
+        val request = synchronized(lock) {
+            val r = state(id)
+            val requested = r.manual ?: return@synchronized null
+            if (!requested.matches(link, r.epoch) ||
+                !foreground || vods.isNotEmpty() || graph.settings.activeProfileId.value != id) {
+                cancelManualLocked(id)
+                null
+            } else requested
+        } ?: return
+        val slot = link.slot.id
+
+        suspend fun guard() {
+            if (graph.settings.activeProfileId.value != id ||
+                GoogleDriveProfileLinkStore.isRetired(id) ||
+                GoogleDriveProfileLinkStore.read(app, id) != link ||
+                !synchronized(lock) {
+                    state(id).let { it.manual === request && it.epoch == request.epoch } &&
+                        foreground && vods.isEmpty()
+                }) throw Stale()
+        }
+
+        try {
+            guard()
+            // As with auto-mode Sync now, an explicit retry renews the journal.
+            // Only a successfully verified write acknowledges its exact generation.
+            Pending.write(app, id, slot)
+            val marker = Pending.read(app, id)?.takeIf { it.slotId == slot }
+            val session = grant(app, id, link, request.epoch)
+            guard()
+            // An explicit request always publishes the entire local snapshot, even
+            // with no pending journal. Pending tombstones follow exactly the existing
+            // verified-write protocol. Never flip the persisted auto preference.
+            val written = GoogleDriveHistorySync.run(app, id, link, session,
+                GoogleDriveHistorySync.Action.WRITE, manualOnly = true, extraGuard = { guard() })
+            guard()
+            marker?.let { Pending.clearIf(app, id, it) }
+            update(id, request.epoch, slot) { it.copy(write = written) }
+
+            val read = GoogleDriveHistorySync.run(app, id, link, session,
+                GoogleDriveHistorySync.Action.READ, manualOnly = true, extraGuard = { guard() })
+            guard()
+            finishManual(id, request) {
+                it.copy(phase = Phase.SUCCESS, reason = null, read = read,
+                    lastSuccessMillis = System.currentTimeMillis())
+            }
+        } catch (e: CancellationException) {
+            finishManual(id, request) {
+                it.copy(phase = Phase.ATTENTION, reason = R.string.gse_manual_interrupted)
+            }
+            throw e
+        } catch (e: Exception) {
+            val reason = when (e) {
+                is Stale -> R.string.gse_manual_interrupted
+                is GoogleDriveAuthorizationProbe.Failure -> e.reason
+                else -> R.string.gse_manual_failed
+            }
+            finishManual(id, request) {
+                it.copy(phase = Phase.ATTENTION, reason = reason)
+            }
+        } finally {
+            // Consumed even after an error or cancellation; navigation/network
+            // callbacks cannot turn this into an automatic retry.
+            synchronized(lock) {
+                val r = state(id)
+                if (r.manual === request) r.manual = null
+            }
+            grants.remove(id)
+        }
+    }
+
+    private fun finishManual(id: Long, request: ManualRequest, transform: (Status) -> Status) {
+        synchronized(lock) {
+            val r = state(id)
+            if (r.manual !== request || r.epoch != request.epoch) return
+            r.manual = null
+            update(id, request.epoch, request.link.slot.id, transform)
         }
     }
 

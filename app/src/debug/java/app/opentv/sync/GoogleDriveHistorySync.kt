@@ -62,7 +62,8 @@ internal object GoogleDriveHistorySync {
         expected: GoogleDriveProfileLinkStore.Link,
         session: GoogleDriveAuthorizationProbe.Session,
         action: Action,
-        extraGuard: suspend () -> Unit = {},
+        manualOnly: Boolean = false,
+        extraGuard: suspend () -> Unit,
     ): Result = withContext(Dispatchers.IO) {
         mutex.withLock {
             val app = context.applicationContext
@@ -70,7 +71,9 @@ internal object GoogleDriveHistorySync {
             suspend fun check() {
                 currentCoroutineContext().ensureActive()
                 extraGuard()
-                if (!expected.enabled || expected.permissionId != session.account.permissionId ||
+                // Only an explicit, guarded one-shot plan can access a disabled link.
+                // Automatic paths still require enabled=true.
+                if (expected.enabled == manualOnly || expected.permissionId != session.account.permissionId ||
                     graph.settings.activeProfileId.value != profileId ||
                     GoogleDriveProfileLinkStore.isRetired(profileId) ||
                     GoogleDriveProfileLinkStore.read(app, profileId) != expected

@@ -65,18 +65,24 @@ internal object GoogleDriveHistoryChanges {
         return rows
     }
 
-    private suspend fun enabledLink(context: Context, profileId: Long): GoogleDriveProfileLinkStore.Link? =
+    private suspend fun savedLink(context: Context, profileId: Long): GoogleDriveProfileLinkStore.Link? =
         GoogleDriveProfileLinkStore.read(context, profileId)?.takeIf {
-            it.enabled && !GoogleDriveProfileLinkStore.isRetired(profileId)
+            !GoogleDriveProfileLinkStore.isRetired(profileId)
         }
 
     suspend fun clearConfirmation(context: Context, profileId: Long): String? =
         withContext(Dispatchers.IO) {
-            // If the binding cannot be verified, use the conservative warning.
-            val active = try { enabledLink(context, profileId) != null }
-            catch (e: CancellationException) { throw e }
-            catch (_: Exception) { true }
-            if (active) context.getString(R.string.gse_clear_history_cloud_confirm) else null
+            // Manual-only profiles also retain tombstones for their next explicit
+            // sync. Disclose that propagation is deferred before clearing all.
+            try {
+                val link = savedLink(context, profileId)
+                when {
+                    link == null -> null
+                    link.enabled -> context.getString(R.string.gse_clear_history_cloud_confirm)
+                    else -> context.getString(R.string.gse_clear_history_manual_confirm)
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { context.getString(R.string.gse_clear_history_cloud_confirm) }
         }
 
     suspend fun removeItem(
@@ -98,7 +104,7 @@ internal object GoogleDriveHistoryChanges {
             withContext(Dispatchers.IO + NonCancellable) {
                 graph.database.withTransaction {
                     if (graph.profiles.all().none { it.id == profileId }) return@withTransaction
-                    val link = enabledLink(app, profileId)
+                    val link = savedLink(app, profileId)
                     if (link != null) {
                         val events = LinkedHashSet<GoogleDriveHistoryData.Removal>()
                         if (all) events += GoogleDriveHistoryData.Removal("all", "", eventAt)
@@ -134,7 +140,7 @@ internal object GoogleDriveHistoryChanges {
                                 if (ids.isEmpty()) partial = true
                             }
                         }
-                        if (enabledLink(app, profileId) != link) {
+                        if (savedLink(app, profileId) != link) {
                             throw GoogleDriveAuthorizationProbe.Failure(R.string.gse_history_link_changed)
                         }
                         if (events.isNotEmpty()) {
@@ -151,7 +157,7 @@ internal object GoogleDriveHistoryChanges {
                             }
                         }
                     } else {
-                        // Original native behavior when this profile is not using Drive.
+                        // Original native behavior when this profile has no Drive link.
                         when {
                             all -> graph.playbackPositions.deleteForProfile(profileId)
                             series != null -> graph.playbackPositions.deleteForSeries(profileId, series.sourceId, series.seriesId)
@@ -179,7 +185,7 @@ internal object GoogleDriveHistoryChanges {
     suspend fun allowsPosition(context: Context, position: PlaybackPosition): Boolean {
         val kind = position.mediaKey.substringBefore(':')
         if (kind != "movie" && kind != "ep") return true
-        val link = try { enabledLink(context, position.profileId) }
+        val link = try { savedLink(context, position.profileId) }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { return true }
         if (link == null) return true

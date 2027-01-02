@@ -441,15 +441,16 @@ private fun ProfileAuthorizationProbe(
             GoogleDriveProfileLinkStore.save(context, profileId, updated)
             checkCurrent()
             link = updated
-            GoogleDriveAutoSync.linkChanged(context, profileId)
+            GoogleDriveAutoSync.linkChanged(context, profileId, preserveSlotId = updated.slot.id)
             update(PaneState.Idle)
         }
     }
 
     fun syncNow() {
         val binding = link ?: return
-        if (busy || !binding.enabled || !verifiedLink || session == null || !isCurrentProfile()) return
-        GoogleDriveAutoSync.syncNow(context.applicationContext, profileId)
+        if (busy || !verifiedLink || session == null || !isCurrentProfile() ||
+            autoStatus?.phase == GoogleDriveAutoSync.Phase.WORKING) return
+        GoogleDriveAutoSync.syncNow(context.applicationContext, profileId, binding)
     }
 
     fun unlink(disconnect: Boolean) {
@@ -622,7 +623,6 @@ private fun ProfileAuthorizationProbe(
                 if (saved != null) {
                     val phase = status?.phase
                     val message = when {
-                        !saved.enabled -> R.string.gse_settings_sync_off
                         phase == GoogleDriveAutoSync.Phase.WORKING -> R.string.gse_history_working
                         phase == GoogleDriveAutoSync.Phase.RETRY -> R.string.gse_auto_retry
                         phase == GoogleDriveAutoSync.Phase.ATTENTION -> R.string.gse_auto_attention
@@ -631,6 +631,7 @@ private fun ProfileAuthorizationProbe(
                         // settings is reporting a failed/pending authorization check.
                         phase == GoogleDriveAutoSync.Phase.SUCCESS && verifiedLink && connected != null &&
                             failure == null && state !is PaneState.NeedsConsent -> R.string.gse_auto_success
+                        !saved.enabled -> R.string.gse_settings_sync_off
                         else -> R.string.gse_auto_waiting
                     }
                     val attention = message == R.string.gse_auto_attention || message == R.string.gse_auto_retry
@@ -659,7 +660,7 @@ private fun ProfileAuthorizationProbe(
                         Text(stringResource(R.string.gse_auto_last, day, time),
                             style = MaterialTheme.typography.bodySmall)
                     }
-                    if (saved.enabled && phase == GoogleDriveAutoSync.Phase.ATTENTION) {
+                    if (phase == GoogleDriveAutoSync.Phase.ATTENTION) {
                         status?.reason?.let {
                             val reason = linkedPaneFailureMessage(it)
                             if (reason != message && reason != failure?.let { failed -> linkedPaneFailureMessage(failed.reason) }) {
@@ -668,19 +669,29 @@ private fun ProfileAuthorizationProbe(
                             }
                         }
                     }
-                    // Keep the button visible, but preserve the 09-T1 eligibility
-                    // rule: no manual transfer if disabled, unverified or disconnected.
+                    // Manual sync is independent of the automatic preference.
+                    // The verified link/session and the serialized worker remain mandatory.
                     Button(
                         modifier = Modifier.fillMaxWidth(),
-                        enabled = saved.enabled && !busy && connected != null && verifiedLink &&
+                        enabled = !busy && connected != null && verifiedLink &&
                             phase != GoogleDriveAutoSync.Phase.WORKING,
                         onClick = { syncNow() },
                     ) { Text(stringResource(R.string.gse_auto_now)) }
                 }
 
+                // Keep the existing auto recovery behavior. For manual-only work,
+                // reconnect is meaningful for authorization issues, not an interrupted tap.
+                val reconnectNeeded = status?.phase == GoogleDriveAutoSync.Phase.ATTENTION &&
+                    (saved?.enabled == true || status?.reason?.let { reason ->
+                        reason in setOf(
+                            R.string.gse_auto_reconnect, R.string.gse_refresh_expired,
+                            R.string.gse_scope_missing, R.string.gse_saved_account_mismatch,
+                            R.string.gse_saved_client_changed, R.string.gse_gms_unavailable,
+                            R.string.gse_secure_store_failed,
+                        )
+                    } == true)
                 // Primary recovery and first-time setup actions stay visible.
-                if (connected == null || saved == null ||
-                    (!busy && saved.enabled && status?.phase == GoogleDriveAutoSync.Phase.ATTENTION)) {
+                if (connected == null || saved == null || (!busy && reconnectNeeded)) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (connected == null) {
@@ -697,7 +708,7 @@ private fun ProfileAuthorizationProbe(
                             OutlinedButton(enabled = !busy, onClick = { launchWork(PaneState.CloudWorking) { refreshCloud() } }) {
                                 Text(stringResource(R.string.gse_reload_slots))
                             }
-                        } else if (!busy && saved.enabled && status?.phase == GoogleDriveAutoSync.Phase.ATTENTION) {
+                        } else if (!busy && reconnectNeeded) {
                             OutlinedButton(onClick = { connect() }) { Text(stringResource(R.string.gse_reconnect)) }
                         }
                     }

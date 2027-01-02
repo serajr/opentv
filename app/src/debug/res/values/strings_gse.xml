@@ -148,4 +148,7 @@
     <string name="gse_settings_no_results">No synchronization results yet for this session.</string>
     <string name="gse_settings_network_failed_linked">Could not reach Google. Check your connection. Your saved link is retained.</string>
     <string name="gse_settings_unexpected_failed_linked">Could not complete the operation. Retry in these settings.</string>
+    <string name="gse_manual_interrupted">Manual synchronization was interrupted. Tap Sync now to try again.</string>
+    <string name="gse_manual_failed">Manual synchronization could not be completed. Check your connection and try again.</string>
+    <string name="gse_clear_history_manual_confirm">This removes all movies and shows from this profile’s playback history. The removal will be shared with linked devices at the next synchronization. Favourites are not affected. This action cannot be undone.</string>
 </resources>
